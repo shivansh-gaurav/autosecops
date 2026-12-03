@@ -95,9 +95,8 @@ def test_rejects_invalid_response(finding, response):
     [
         ({"reproduced": False}, "must be reproduced"),
         ({"evidence": []}, "matching reproduced evidence"),
-        ({"cwe": CWEClass.CMDI}, "supports only"),
-        ({"cwe": "CWE-79"}, "supports only"),
-        ({"endpoint": "/other"}, "supports only"),
+        ({"cwe": ""}, "valid CWE and endpoint"),
+        ({"endpoint": ""}, "valid CWE and endpoint"),
         ({"file_path": "benchmark_app/db.py"}, "both resolve"),
         ({"file_path": "/benchmark_app/main.py"}, "safe relative paths"),
     ],

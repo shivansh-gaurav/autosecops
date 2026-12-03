@@ -152,6 +152,29 @@ class Orchestrator:
             self._save_report(report)
             return report
 
+        return self._patch_and_verify(report, finding)
+
+    def patch_and_verify_finding(self, finding: Finding) -> RunReport:
+        """Run PATCH -> VERIFY -> DECIDE for an already-investigated Finding."""
+        run_id = f"run_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
+        cwe_enum = (
+            finding.cwe
+            if isinstance(finding.cwe, CWEClass)
+            else CWEClass(str(finding.cwe))
+            if str(finding.cwe) in {c.value for c in CWEClass}
+            else CWEClass.SQLI
+        )
+        report = RunReport(run_id=run_id, target_cwe=cwe_enum, finding=finding)
+        self._log(report, f"START patch & verify for {finding.cwe} @ {finding.endpoint}")
+        if not finding.reproduced:
+            report.stage = WorkflowStage.DECIDE
+            report.decision = DecisionOutcome.INCONCLUSIVE
+            self._log(report, "DECIDE -> INCONCLUSIVE (finding not reproduced).")
+            self._save_report(report)
+            return report
+        return self._patch_and_verify(report, finding)
+
+    def _patch_and_verify(self, report: RunReport, finding: Finding) -> RunReport:
         reproduced_checks = [ev.check for ev in finding.evidence if ev.reproduced]
         target_rel = normalize_rel_path(finding.file_path)
         original_path = self.project_root / target_rel
@@ -210,7 +233,7 @@ class Orchestrator:
             # Stage 4: VERIFY in disposable workspace
             report.stage = WorkflowStage.VERIFY
             ws_dir = create_disposable_workspace(
-                self.project_root, self._run_dir(run_id) / f"ws_attempt_{attempt}"
+                self.project_root, self._run_dir(report.run_id) / f"ws_attempt_{attempt}"
             )
             apply_patch_in_workspace(ws_dir, candidate.target_file, candidate.patched_content)
 
