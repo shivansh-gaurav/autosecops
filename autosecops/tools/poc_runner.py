@@ -1,4 +1,4 @@
-"""Bounded local PoC executor using FastAPI TestClient."""
+"""Bounded local PoC executor using FastAPI TestClient across general CWEs."""
 
 import json
 
@@ -10,6 +10,8 @@ from autosecops.tools.guardrails import validate_endpoint
 
 
 def _evaluate_sqli(status_code: int, body: str, check: PoCCheck) -> tuple[bool, str]:
+    if status_code == 500 and ("sqlite" in body.lower() or "syntax error" in body.lower()):
+        return True, "SQLi indicator: unhandled SQLite syntax error triggered by payload."
     if status_code != 200:
         return False, f"Non-200 status ({status_code}); SQLi not reproduced."
     try:
@@ -33,9 +35,7 @@ def _evaluate_cmdi(status_code: int, body: str, check: PoCCheck) -> tuple[bool, 
     except json.JSONDecodeError:
         return False, "Response was not valid JSON."
 
-    host_param = check.params.get("host", "")
-    # If shell=True interpreted separators (;, &&, |, $()), the literal separator
-    # is consumed or extra lines appear in stdout.
+    host_param = check.params.get("host", "") or json.dumps(check.json_body or {})
     has_separator = any(sep in host_param for sep in (";", "&&", "||", "|", "$(", "`"))
     if has_separator and ("\n" in output or host_param not in output):
         return True, f"CMDi reproduced: shell executed injected command -> {output!r}"
@@ -55,28 +55,63 @@ def _evaluate_path_traversal(
     return False, "No out-of-directory file content exposed."
 
 
+def _evaluate_general(status_code: int, body: str, check: PoCCheck) -> tuple[bool, str]:
+    """General evaluator for XSS, Info Disclosure, Unhandled 500s, and Auth/IDOR."""
+    body_lower = body.lower()
+
+    # Reflected XSS / HTML injection
+    all_inputs = list(check.params.values()) + (
+        [str(v) for v in check.json_body.values()] if check.json_body else []
+    )
+    for val in all_inputs:
+        if any(tag in val.lower() for tag in ("<script", "onerror=", "<img", "<svg")):
+            if val in body:
+                return True, f"Reflected XSS/HTML injection reproduced: payload {val!r} echoed unescaped."
+
+    # Unhandled server error / stack trace leak
+    if status_code >= 500:
+        if "traceback" in body_lower or "internal server error" in body_lower:
+            return True, f"Unhandled server error ({status_code}) / stack trace triggered by input."
+        return True, f"Server returned HTTP {status_code} on crafted input."
+
+    # Secret / token / password disclosure
+    sensitive_markers = ("secret_token", "password", "api_key", "private_key", "tok_", "canary_")
+    matched = [m for m in sensitive_markers if m in body_lower]
+    if status_code == 200 and matched:
+        return True, f"Sensitive data exposure reproduced (matched markers: {matched})."
+
+    return False, f"HTTP {status_code}: no automated vulnerability indicator matched."
+
+
 def run_poc_check(
     app: FastAPI, check: PoCCheck, policy: ScopePolicy
 ) -> EvidenceRecord:
     """Validate endpoint scope and execute a single bounded local PoC check."""
     validate_endpoint(check.endpoint, policy)
 
-    client = TestClient(app)
+    client = TestClient(app, raise_server_exceptions=False)
     method = check.method.upper()
-    if method != "GET":
+    if method not in {"GET", "POST", "PUT", "DELETE", "PATCH"}:
         raise ValueError(f"Unsupported PoC HTTP method: {method}")
 
-    resp = client.get(check.endpoint, params=check.params)
+    resp = client.request(
+        method=method,
+        url=check.endpoint,
+        params=check.params or None,
+        json=check.json_body,
+        headers=check.headers or None,
+    )
     body = resp.text
+    cwe_str = check.cwe.value if isinstance(check.cwe, CWEClass) else str(check.cwe).upper()
 
-    if check.cwe == CWEClass.SQLI:
+    if cwe_str == CWEClass.SQLI.value:
         reproduced, notes = _evaluate_sqli(resp.status_code, body, check)
-    elif check.cwe == CWEClass.CMDI:
+    elif cwe_str == CWEClass.CMDI.value:
         reproduced, notes = _evaluate_cmdi(resp.status_code, body, check)
-    elif check.cwe == CWEClass.PATH_TRAVERSAL:
+    elif cwe_str == CWEClass.PATH_TRAVERSAL.value:
         reproduced, notes = _evaluate_path_traversal(resp.status_code, body, check)
     else:
-        reproduced, notes = False, f"Unsupported CWE class: {check.cwe}"
+        reproduced, notes = _evaluate_general(resp.status_code, body, check)
 
     return EvidenceRecord(
         check=check,

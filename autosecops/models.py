@@ -46,10 +46,12 @@ class ScopePolicy(BaseModel):
 class PoCCheck(BaseModel):
     """A bounded local proof-of-concept request proposed by the Red Agent."""
 
-    cwe: CWEClass
+    cwe: CWEClass | str
     method: str = "GET"
     endpoint: str
-    params: dict[str, str]
+    params: dict[str, str] = Field(default_factory=dict)
+    json_body: dict | None = None
+    headers: dict[str, str] = Field(default_factory=dict)
     rationale: str
     indicator_description: str
 
@@ -70,7 +72,7 @@ class EvidenceRecord(BaseModel):
 class Finding(BaseModel):
     """Confirmed or suspected vulnerability finding produced by the Red Agent."""
 
-    cwe: CWEClass
+    cwe: CWEClass | str
     endpoint: str
     file_path: str
     summary: str

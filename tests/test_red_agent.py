@@ -92,3 +92,55 @@ def test_red_agent_returns_not_reproduced_for_benign_input() -> None:
     assert finding.reproduced is False
     assert len(finding.evidence) == 1
     assert finding.evidence[0].reproduced is False
+
+
+def test_red_agent_autonomous_investigate_all() -> None:
+    app_file = Path(__file__).resolve().parent.parent / "benchmark_app" / "main.py"
+    agent = RedAgent(llm_client=MockLLMClient(), app=app, app_file=app_file)
+    findings = agent.investigate_all(ScopePolicy())
+    assert len(findings) == 3
+    assert all(f.reproduced for f in findings)
+    assert {f.cwe for f in findings} == {"CWE-89", "CWE-78", "CWE-22"}
+
+
+def test_poc_runner_general_xss_and_500_detection() -> None:
+    from fastapi import FastAPI
+    from fastapi.responses import HTMLResponse
+
+    demo_app = FastAPI()
+
+    @demo_app.get("/greet")
+    def greet(name: str) -> HTMLResponse:
+        return HTMLResponse(f"<h1>Hello {name}</h1>")
+
+    @demo_app.get("/crash")
+    def crash(x: str) -> dict:
+        raise RuntimeError(f"boom {x}")
+
+    policy = ScopePolicy(allowed_endpoints=["/greet", "/crash"])
+
+    xss_ev = run_poc_check(
+        demo_app,
+        PoCCheck(
+            cwe="CWE-79",
+            endpoint="/greet",
+            params={"name": "<script>alert(1)</script>"},
+            rationale="Test reflected XSS",
+            indicator_description="Unescaped script tag",
+        ),
+        policy,
+    )
+    assert xss_ev.reproduced is True
+
+    crash_ev = run_poc_check(
+        demo_app,
+        PoCCheck(
+            cwe="CWE-500",
+            endpoint="/crash",
+            params={"x": "test"},
+            rationale="Test unhandled exception",
+            indicator_description="HTTP 500",
+        ),
+        policy,
+    )
+    assert crash_ev.reproduced is True
