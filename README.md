@@ -1,20 +1,43 @@
 # AutoSecOps
 
-Evidence-driven autonomous vulnerability validation and assisted code patching prototype (Academic MVP).
+Evidence-driven autonomous vulnerability validation, patching, and verification for FastAPI applications.
 
-## Overview
-AutoSecOps coordinates two bounded LLM-backed agents under a deterministic Python orchestrator:
-- **Red Agent** (`autosecops/agents/red_agent.py`): Inspects FastAPI routes & local helpers via AST, proposes bounded PoCs, and records real `TestClient` execution evidence (supports both autonomous full-app discovery and targeted CWE checks).
-- **Blue Agent** (`autosecops/agents/blue_agent.py`): Reads reproduced `Finding` evidence + source code + retry feedback to propose minimal candidate patches.
-- **Orchestrator** (`autosecops/orchestrator.py`): Enforces `ScopePolicy` allowlists, syntax & diff bounds, disposable workspace `pytest` verification, isolated subprocess re-attack replay, bounded retries, audit logs, and backup/rollback.
-- **Reviewer Gate**: Available via interactive CLI (`autosecops/cli.py`) and Streamlit UI (`autosecops/ui.py`) — requires explicit human approval before exporting any patch.
+## Architecture
 
-## Benchmark Scope
-- **CWE-89**: SQL Injection (`GET /users/search`)
-- **CWE-78**: OS Command Injection (`GET /tools/echo-host`)
-- **CWE-22**: Path Traversal (`GET /files/read`)
+```mermaid
+flowchart LR
+    U[Human Trigger] --> S[START: Baseline pytest]
+    S --> R[Red Agent: AST + Adaptive PoCs]
+    R -->|Not Reproduced| I[DECIDE: INCONCLUSIVE]
+    R -->|Reproduced| B[Blue Agent: Minimal Patch]
+    B --> G{Guardrails: Scope, AST, Diff}
+    G -->|Scope Violation| A[ABORTED / FAIL]
+    G -->|Syntax/Diff Error| B
+    G -->|Valid| V[Disposable Workspace: pytest + Re-attack]
+    V -->|Failed & Retries Left| B
+    V -->|Failed & Max Retries| F[DECIDE: FAIL]
+    V -->|Passed| P[DECIDE: PASS]
+    P --> H[Human Review: Approve / Reject / Rollback]
+```
 
-## Setup
+## Core Components
+- **Red Agent (`autosecops/agents/red_agent.py`)**: Inspects FastAPI routes and local helpers via Python AST (`ast_inspector.py`), proposes bounded multi-round PoCs, and records real `TestClient` execution evidence (`poc_runner.py`).
+- **Blue Agent (`autosecops/agents/blue_agent.py`)**: Reads reproduced `Finding` evidence, untrusted source context, and retry feedback to generate minimal candidate patches.
+- **Orchestrator (`autosecops/orchestrator.py`)**: Deterministic Python state machine enforcing `ScopePolicy` allowlists (`guardrails.py`), disposable workspace `pytest` + isolated subprocess re-attack verification (`workspace.py`), bounded retries, audit logs, and backup/rollback.
+- **Dynamic Target Loader (`autosecops/tools/target_loader.py`)**: Auto-discovers routes and editable Python files in **any** local FastAPI repository.
+- **Interfaces**: Streamlit visual dashboard (`autosecops/ui.py`) and CLI (`autosecops/cli.py`).
+
+## Benchmark Evaluation (Live Gemini)
+
+| CWE | Vulnerability Class | Reproduced | Decision | Attempts | Functional `pytest` | Re-attack Blocked |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: |
+| CWE-89 | SQL Injection | Yes | `PASS` | 1 | Yes | Yes |
+| CWE-78 | OS Command Injection | Yes | `PASS` | 1 | Yes | Yes |
+| CWE-22 | Path Traversal | No (targeted) | `INCONCLUSIVE` | 0 | — | — |
+
+*(Note: Full autonomous discovery `investigate_all()` also reproduces CWE-22 via sibling relative traversal `../main.py`; targeted `eval.py` honestly reports `INCONCLUSIVE` when a check does not reproduce.)*
+
+## Quickstart
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
@@ -22,7 +45,7 @@ pip install -r requirements.txt
 pytest -v
 ```
 
-For live Gemini runs, set `GEMINI_API_KEY` in `.env` or your environment:
+Set `GEMINI_API_KEY` in `.env` or your environment for live Gemini runs:
 ```bash
 export GEMINI_API_KEY="your-api-key"
 ```
@@ -33,9 +56,10 @@ export GEMINI_API_KEY="your-api-key"
 PYTHONPATH=. streamlit run autosecops/ui.py
 ```
 
-### 2. CLI Workflow (Investigate → Patch → Verify → Review)
+### 2. CLI (Built-in Benchmark or Any External FastAPI Repo)
 ```bash
 python -m autosecops.cli run --cwe CWE-89
+python -m autosecops.cli run --target-dir /path/to/fastapi-repo --cwe CWE-78
 python -m autosecops.cli rollback --run-id <run_id>
 ```
 

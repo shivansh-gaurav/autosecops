@@ -26,8 +26,11 @@ class LLMClient(Protocol):
 
 
 class BlueAgent:
-    def __init__(self, llm_client: LLMClient):
+    def __init__(
+        self, llm_client: LLMClient, allowed_files: set[str] | None = None
+    ):
         self._llm_client = llm_client
+        self._allowed_files = allowed_files if allowed_files is not None else _ALLOWED_TARGETS
 
     def propose_patch(
         self,
@@ -57,9 +60,9 @@ class BlueAgent:
             normalized_finding_path = normalize_rel_path(finding.file_path)
         except ScopeViolationError:
             raise ValueError("The target and finding paths must be safe relative paths.") from None
-        if normalized_target not in _ALLOWED_TARGETS or normalized_finding_path != normalized_target:
+        if normalized_target not in self._allowed_files or normalized_finding_path != normalized_target:
             raise ValueError(
-                f"Target and finding paths must both resolve to an allowed file: {sorted(_ALLOWED_TARGETS)}."
+                f"Target and finding paths must both resolve to an allowed file: {sorted(self._allowed_files)}."
             )
         if not source_code.strip():
             raise ValueError("Source code must be non-empty.")

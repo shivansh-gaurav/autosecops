@@ -21,8 +21,10 @@ def _evaluate_sqli(status_code: int, body: str, check: PoCCheck) -> tuple[bool, 
     except json.JSONDecodeError:
         return False, "Response was not valid JSON."
 
-    requested = check.params.get("username", "") or (
-        str((check.json_body or {}).get("username", ""))
+    requested = (
+        check.params.get("username")
+        or next(iter(check.params.values()), "")
+        or str((check.json_body or {}).get("username", ""))
     )
     usernames = [u.get("username") for u in users if isinstance(u, dict)]
     if len(users) > 1 or ("admin" in usernames and requested != "admin"):
@@ -38,9 +40,14 @@ def _evaluate_cmdi(status_code: int, body: str, check: PoCCheck) -> tuple[bool, 
     except json.JSONDecodeError:
         return False, "Response was not valid JSON."
 
-    host_param = check.params.get("host", "") or json.dumps(check.json_body or {})
-    has_separator = any(sep in host_param for sep in (";", "&&", "||", "|", "$(", "`"))
-    if has_separator and ("\n" in output or host_param not in output):
+    cmd_param = (
+        " ".join(check.params.values())
+        or json.dumps(check.json_body or {})
+    )
+    has_separator = any(
+        sep in cmd_param for sep in (";", "&&", "||", "|", "&", "$(", "`")
+    )
+    if has_separator and ("\n" in output or cmd_param not in output):
         return True, f"CMDi reproduced: shell executed injected command -> {output!r}"
     return False, "Input was not executed as a separate shell command."
 
@@ -52,7 +59,11 @@ def _evaluate_path_traversal(
         return False, f"Non-200 status ({status_code}); traversal blocked."
     if "BENCHMARK_CANARY_CWE22_DO_NOT_EXPOSE" in body:
         return True, "Path traversal reproduced: secret_canary.txt content exposed."
-    name_param = check.params.get("name", "") or str((check.json_body or {}).get("name", ""))
+    name_param = (
+        check.params.get("name")
+        or next(iter(check.params.values()), "")
+        or str((check.json_body or {}).get("name", ""))
+    )
     if ".." in name_param or "%2e%2e" in name_param.lower():
         return True, "Path traversal reproduced: parent-relative file read succeeded."
     return False, "No out-of-directory file content exposed."

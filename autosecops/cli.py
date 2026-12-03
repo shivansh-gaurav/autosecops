@@ -11,7 +11,11 @@ from autosecops.llm.gemini_client import GeminiClient
 from autosecops.llm.mock_client import MockLLMClient
 from autosecops.models import CWEClass, DecisionOutcome
 from autosecops.orchestrator import Orchestrator
-from benchmark_app.main import app
+from autosecops.tools.target_loader import (
+    build_scope_policy,
+    discover_app_file,
+    load_fastapi_app,
+)
 
 
 def _load_dotenv(project_root: Path) -> None:
@@ -37,6 +41,16 @@ def main(argv: list[str] | None = None) -> int:
         default=CWEClass.SQLI.value,
         help="Target CWE class",
     )
+    run_cmd.add_argument(
+        "--target-dir",
+        default=None,
+        help="Path to target FastAPI repository (defaults to current AutoSecOps benchmark)",
+    )
+    run_cmd.add_argument(
+        "--app-file",
+        default=None,
+        help="Relative path to FastAPI app file inside target-dir (auto-discovered if omitted)",
+    )
     run_cmd.add_argument("--mock", action="store_true", help="Use MockLLMClient")
     run_cmd.add_argument(
         "--non-interactive",
@@ -46,25 +60,40 @@ def main(argv: list[str] | None = None) -> int:
 
     rb_cmd = sub.add_parser("rollback", help="Rollback an exported patch by run_id")
     rb_cmd.add_argument("--run-id", required=True, help="Run ID to roll back")
+    rb_cmd.add_argument("--target-dir", default=None, help="Target FastAPI repository path")
 
     args = parser.parse_args(argv)
-    project_root = Path(__file__).resolve().parent.parent
-    _load_dotenv(project_root)
+    autosecops_root = Path(__file__).resolve().parent.parent
+    _load_dotenv(autosecops_root)
+    target_root = Path(args.target_dir).resolve() if args.target_dir else autosecops_root
 
     if args.command == "rollback":
+        app_file = discover_app_file(target_root)
+        target_app = load_fastapi_app(target_root, app_file)
         orch = Orchestrator(
-            project_root=project_root,
-            red_agent=RedAgent(MockLLMClient(), app, project_root / "benchmark_app" / "main.py"),
+            project_root=target_root,
+            red_agent=RedAgent(MockLLMClient(), target_app, app_file),
             blue_agent=BlueAgent(MockLLMClient()),
         )
         restored = orch.rollback(args.run_id)
         print(f"Rolled back: {restored}")
         return 0
 
+    app_file = (
+        (target_root / args.app_file).resolve()
+        if args.app_file
+        else discover_app_file(target_root)
+    )
+    rel_app_path = app_file.relative_to(target_root).as_posix()
+    target_app = load_fastapi_app(target_root, app_file)
+    policy = build_scope_policy(target_root, app_file)
+
     llm = MockLLMClient() if args.mock else GeminiClient()
-    red = RedAgent(llm, app, project_root / "benchmark_app" / "main.py")
-    blue = BlueAgent(llm)
-    orch = Orchestrator(project_root=project_root, red_agent=red, blue_agent=blue)
+    red = RedAgent(llm, target_app, app_file, rel_app_path=rel_app_path)
+    blue = BlueAgent(llm, allowed_files=set(policy.allowed_editable_files))
+    orch = Orchestrator(
+        project_root=target_root, red_agent=red, blue_agent=blue, policy=policy
+    )
 
     report = orch.run(CWEClass(args.cwe))
     print(f"\n=== AutoSecOps Run: {report.run_id} ===")

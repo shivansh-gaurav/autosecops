@@ -73,6 +73,7 @@ class Orchestrator:
         self,
         workspace_dir: Path,
         checks: list[PoCCheck],
+        app_rel_path: str = "benchmark_app/main.py",
     ) -> tuple[bool, str]:
         """Replay reproduced PoC checks in an isolated subprocess against patched app."""
         if not checks:
@@ -80,13 +81,14 @@ class Orchestrator:
 
         checks_json = json.dumps([c.model_dump(mode="json") for c in checks])
         policy_json = self.policy.model_dump_json()
+        app_module = normalize_rel_path(app_rel_path).removesuffix(".py").replace("/", ".")
 
         autosecops_root = Path(__file__).resolve().parent.parent
         script = (
-            "import json, sys\n"
+            "import importlib, json, sys\n"
             f"sys.path.insert(0, {str(workspace_dir)!r})\n"
             f"sys.path.append({str(autosecops_root)!r})\n"
-            "from benchmark_app.main import app\n"
+            f"app = importlib.import_module({app_module!r}).app\n"
             "from autosecops.models import PoCCheck, ScopePolicy\n"
             "from autosecops.tools.poc_runner import run_poc_check\n"
             f"checks = [PoCCheck(**c) for c in json.loads({checks_json!r})]\n"
@@ -156,6 +158,7 @@ class Orchestrator:
 
     def patch_and_verify_finding(self, finding: Finding) -> RunReport:
         """Run PATCH -> VERIFY -> DECIDE for an already-investigated Finding."""
+        finding = Finding.model_validate(finding.model_dump(mode="json"))
         run_id = f"run_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
         cwe_enum = (
             finding.cwe
@@ -241,7 +244,7 @@ class Orchestrator:
                 ws_dir, timeout_sec=self.policy.command_timeout_sec
             )
             reattack_ok, reattack_details = self._replay_reattack_in_workspace(
-                ws_dir, reproduced_checks
+                ws_dir, reproduced_checks, app_rel_path=target_rel
             )
 
             feedback_parts: list[str] = []

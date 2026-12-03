@@ -8,20 +8,25 @@ import sys
 from autosecops.tools.guardrails import normalize_rel_path
 
 
+_WS_IGNORE = shutil.ignore_patterns(
+    "__pycache__", "*.pyc", "*.db", ".venv", "venv", ".git", "runs", ".pytest_cache"
+)
+
+
 def create_disposable_workspace(project_root: Path, workspace_dir: Path) -> Path:
-    """Copy benchmark_app and tests into an isolated disposable workspace."""
+    """Copy the target project into an isolated disposable workspace."""
     if workspace_dir.exists():
         shutil.rmtree(workspace_dir)
     workspace_dir.mkdir(parents=True, exist_ok=True)
 
-    for folder in ("benchmark_app", "tests"):
-        src = project_root / folder
-        dst = workspace_dir / folder
-        shutil.copytree(
-            src,
-            dst,
-            ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.db"),
-        )
+    for entry in project_root.iterdir():
+        if entry.name in {"__pycache__", ".venv", "venv", ".git", "runs", ".pytest_cache", "autosecops"}:
+            continue
+        dst = workspace_dir / entry.name
+        if entry.is_dir():
+            shutil.copytree(entry, dst, ignore=_WS_IGNORE)
+        elif entry.is_file() and not entry.name.endswith(".db"):
+            shutil.copy2(entry, dst)
     return workspace_dir
 
 
@@ -40,9 +45,18 @@ def apply_patch_in_workspace(
 def run_pytest_in_workspace(
     workspace_dir: Path,
     timeout_sec: int = 15,
-    test_target: str = "tests/test_benchmark_functional.py",
+    test_target: str | None = None,
 ) -> tuple[bool, str]:
     """Execute pytest inside the disposable workspace using the current Python."""
+    if test_target is None:
+        bench_test = workspace_dir / "tests" / "test_benchmark_functional.py"
+        if bench_test.exists():
+            test_target = "tests/test_benchmark_functional.py"
+        elif (workspace_dir / "tests").exists():
+            test_target = "tests"
+        else:
+            return True, "No tests/ directory in target repo; functional pytest skipped."
+
     proc = subprocess.run(
         [sys.executable, "-m", "pytest", "-q", test_target],
         cwd=str(workspace_dir),
