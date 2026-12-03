@@ -1,0 +1,2 @@
+Welcome to AutoSecOps sample files.
+This file is safe for public reading.
