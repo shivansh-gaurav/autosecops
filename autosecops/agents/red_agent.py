@@ -20,6 +20,8 @@ RED_SYSTEM_PROMPT = """You are the AutoSecOps Red Agent.
 Your job is to inspect allowlisted local FastAPI endpoint snippets and propose 1 to 3
 bounded, safe proof-of-concept (PoC) HTTP GET checks to test for the requested CWE.
 Never propose destructive payloads, external URLs, or endpoints not in the snippet list.
+For path traversal (CWE-22), try multiple relative targets (such as reading a sibling
+app file like ../main.py or multi-level traversals) within the 3-check budget.
 
 Respond ONLY with a JSON object of the form:
 {
