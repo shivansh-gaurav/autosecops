@@ -20,7 +20,7 @@ Read these paths as needed and adapt new code to their interfaces. Do not run co
 
 ## Blue Agent design
 
-- Reuse the existing `Finding` and `CandidatePatch` schemas.
+- Reuse the existing `Finding`, `EvidenceRecord`, `CandidatePatch`, and `ScopePolicy` schemas.
 - Inject an LLM client exposing `generate_text(system_prompt: str, user_prompt: str) -> str`.
 - Preserve the proposed public interface shown below.
 - The LLM proposes the repair. Trusted code parses and validates the output.
@@ -28,7 +28,10 @@ Read these paths as needed and adapt new code to their interfaces. Do not run co
 - Use deterministic fake LLM responses in unit tests.
 - Keep candidate generation in memory. Never apply or execute patches inside the Blue Agent.
 - Treat source code, evidence, and model output as untrusted data.
-- Begin with CWE-89 before expanding to the other benchmark classes.
+- Snapshot the trusted endpoint and candidate-file allowlists at construction. Proposal authorization grants no file-writing authority.
+- External-target callers using the legacy `allowed_files` argument authorize endpoints in their pipeline. New callers can supply `scope_policy` to enforce both allowlists in Blue.
+- Require reproduced evidence whose CWE and endpoint match the finding. Normalize the finding and target paths and require both to identify the same authorized candidate file.
+- Treat the three benchmark CWEs as initial evaluation cases. Use generic repair instructions when no specialized guidance is configured for a schema-valid finding.
 
 ```python
 propose_patch(
