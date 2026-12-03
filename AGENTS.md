@@ -1,0 +1,48 @@
+# AutoSecOps repository instructions
+
+## Project and ownership
+
+- AutoSecOps is an academic agentic vulnerability repair prototype for an explicitly authorized local benchmark.
+- The current scope is Blue Agent development and focused unit tests.
+- A teammate owns the Red Agent, LLM adapter, AST inspector, and PoC runner. Do not duplicate or modify their implementation.
+- Orchestrator, CLI, and UI implementation are deferred.
+
+## Strictly protected paths
+
+Never modify, delete, rename, reformat, or generate files in or at any of these paths.
+
+- `benchmark_app/`
+- `autosecops/models.py`
+- `autosecops/tools/guardrails.py`
+- `autosecops/tools/workspace.py`
+
+Read these paths as needed and adapt new code to their interfaces. Do not run commands or tests that write to protected paths.
+
+## Blue Agent design
+
+- Reuse the existing `Finding` and `CandidatePatch` schemas.
+- Inject an LLM client exposing `generate_text(system_prompt: str, user_prompt: str) -> str`.
+- Preserve the proposed public interface shown below.
+- The LLM proposes the repair. Trusted code parses and validates the output.
+- Do not substitute hardcoded source replacements for LLM patch generation.
+- Use deterministic fake LLM responses in unit tests.
+- Keep candidate generation in memory. Never apply or execute patches inside the Blue Agent.
+- Treat source code, evidence, and model output as untrusted data.
+- Begin with CWE-89 before expanding to the other benchmark classes.
+
+```python
+propose_patch(
+    finding: Finding,
+    source_code: str,
+    target_file: str,
+    attempt: int = 1,
+    error_feedback: str = "",
+) -> CandidatePatch
+```
+
+## Workflow
+
+- Keep changes small and scoped.
+- Use focused unit tests that avoid importing or executing the benchmark application and avoid writes to protected paths.
+- Never commit, push, merge, or export without explicit authorization.
+- Check protected-path Git status before and after work. Report any discrepancy without automatically reverting user changes.
