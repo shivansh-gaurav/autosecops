@@ -10,6 +10,45 @@ TARGET = "benchmark_app/main.py"
 ENDPOINT = "/users/search"
 SOURCE = "# Synthetic user search source\n"
 PATCH = {"rationale": "Bind the search parameter.", "patched_content": "# Repaired file\n"}
+REPAIR_EXAMPLES = (
+    (
+        CWEClass.SQLI,
+        ENDPOINT,
+        "parameterized database queries and preserve normal lookup behavior",
+        SOURCE,
+        PATCH,
+    ),
+    (
+        CWEClass.CMDI,
+        "/tools/echo-host",
+        "Remove shell interpretation of host input and preserve legitimate host output",
+        "import subprocess\n\n"
+        "def echo_host(host: str) -> str:\n"
+        "    return subprocess.check_output(['/bin/echo', host], text=True)\n",
+        {
+            "rationale": "Produce host output directly without starting a process.",
+            "patched_content": "def echo_host(host: str) -> str:\n    return host + '\\n'\n",
+        },
+    ),
+    (
+        CWEClass.PATH_TRAVERSAL,
+        "/files/read",
+        "Resolve paths and enforce containment within the intended directory, "
+        "preserving valid file reads",
+        "def read_file(root, name):\n    return (root / name).read_text(encoding='utf-8')\n",
+        {
+            "rationale": "Resolve the requested path and enforce directory containment.",
+            "patched_content": (
+                "def read_file(root, name):\n"
+                "    root = root.resolve()\n"
+                "    target = (root / name).resolve()\n"
+                "    if not target.is_relative_to(root):\n"
+                "        raise ValueError('File is outside the allowed directory')\n"
+                "    return target.read_text(encoding='utf-8')\n"
+            ),
+        },
+    ),
+)
 
 
 class RecordingLLM:
@@ -25,41 +64,52 @@ class RecordingLLM:
         return self.response
 
 
+@pytest.fixture(params=REPAIR_EXAMPLES, ids=lambda example: example[0].value)
+def repair_example(request):
+    return request.param
+
+
 @pytest.fixture
-def finding():
+def finding(repair_example):
+    cwe, endpoint, _, _, _ = repair_example
     evidence = EvidenceRecord(
         check=PoCCheck(
-            cwe=CWEClass.SQLI,
-            endpoint=ENDPOINT,
-            params={"username": "synthetic search"},
-            rationale="Check search behavior.",
-            indicator_description="Unexpected search results.",
+            cwe=cwe,
+            endpoint=endpoint,
+            params={},
+            rationale="Synthetic endpoint observation.",
+            indicator_description="Unexpected endpoint output.",
         ),
         status_code=200,
-        response_body="Unexpected search results.",
+        response_body="Unexpected endpoint output.",
         reproduced=True,
     )
     return Finding(
-        cwe=CWEClass.SQLI,
-        endpoint=ENDPOINT,
+        cwe=cwe,
+        endpoint=endpoint,
         file_path=TARGET,
-        summary="Search returned unexpected results.",
+        summary="The endpoint returned unexpected output.",
         reproduced=True,
         evidence=[evidence],
     )
 
 
 @pytest.mark.parametrize("fenced", [False, True])
-def test_returns_candidate(finding, fenced):
-    response = json.dumps(PATCH)
+def test_returns_candidate(finding, repair_example, fenced):
+    cwe, _, guidance, source, patch = repair_example
+    response = json.dumps(patch)
     if fenced:
         response = f"```json\n{response}\n```"
     llm = RecordingLLM(response)
 
-    assert BlueAgent(llm).propose_patch(finding, SOURCE, TARGET) == CandidatePatch(
-        target_file=TARGET, **PATCH
+    assert BlueAgent(llm).propose_patch(finding, source, TARGET) == CandidatePatch(
+        target_file=TARGET, **patch
     )
-    assert len(llm.calls) == 1
+    [(system_prompt, user_prompt)] = llm.calls
+    assert cwe.value in system_prompt
+    assert guidance in system_prompt
+    assert "leaves other routes unchanged" in system_prompt
+    assert json.loads(user_prompt)["source_code"] == source
 
 
 @pytest.mark.parametrize(
@@ -95,9 +145,8 @@ def test_rejects_invalid_response(finding, response):
     [
         ({"reproduced": False}, "must be reproduced"),
         ({"evidence": []}, "matching reproduced evidence"),
-        ({"cwe": CWEClass.CMDI}, "supports only"),
         ({"cwe": "CWE-79"}, "supports only"),
-        ({"endpoint": "/other"}, "supports only"),
+        ({"endpoint": "/other"}, "requires endpoint"),
         ({"file_path": "benchmark_app/db.py"}, "both resolve"),
         ({"file_path": "/benchmark_app/main.py"}, "safe relative paths"),
     ],
@@ -116,7 +165,7 @@ def test_rejects_invalid_finding_before_call(finding, changes, message):
     ("evidence_changes", "message"),
     [
         ({"reproduced": False}, "matching reproduced evidence"),
-        ({"check": {"cwe": CWEClass.CMDI.value}}, "must match the finding"),
+        ({"check": {"cwe": "CWE-79"}}, "must match the finding"),
         ({"check": {"endpoint": "/other"}}, "must match the finding"),
     ],
 )
@@ -134,12 +183,15 @@ def test_requires_matching_reproduced_evidence(finding, evidence_changes, messag
     assert llm.calls == []
 
 
-@pytest.mark.parametrize("finding_cwe", [CWEClass.SQLI, "CWE-89"])
-@pytest.mark.parametrize("evidence_cwe", [CWEClass.SQLI, "CWE-89"])
-def test_accepts_red_cwe_representations(finding, finding_cwe, evidence_cwe):
+@pytest.mark.parametrize("finding_as_string", [False, True])
+@pytest.mark.parametrize("evidence_as_string", [False, True])
+def test_accepts_red_cwe_representations(finding, finding_as_string, evidence_as_string):
     # The local schemas coerce strings to enum members during normal validation.
     # model_copy supplies the values Red emits without importing Red's schemas.
     record = finding.evidence[0]
+    cwe = finding.cwe
+    finding_cwe = cwe.value if finding_as_string else cwe
+    evidence_cwe = cwe.value if evidence_as_string else cwe
     check = record.check.model_copy(update={"cwe": evidence_cwe})
     record = record.model_copy(update={"check": check})
     finding = finding.model_copy(update={"cwe": finding_cwe, "evidence": [record]})
@@ -150,13 +202,32 @@ def test_accepts_red_cwe_representations(finding, finding_cwe, evidence_cwe):
     )
     [(_, prompt)] = llm.calls
     context = json.loads(prompt)
-    assert context["finding"]["cwe"] == "CWE-89"
-    assert context["evidence"][0]["check"]["cwe"] == "CWE-89"
+    assert context["finding"]["cwe"] == cwe.value
+    assert context["evidence"][0]["check"]["cwe"] == cwe.value
 
 
-def test_rejects_mixed_reproduced_endpoints(finding):
+@pytest.mark.parametrize("offset", [1, 2])
+def test_rejects_other_supported_endpoints(finding, offset):
+    endpoints = ("/users/search", "/tools/echo-host", "/files/read")
+    index = endpoints.index(finding.endpoint)
+    other_endpoint = endpoints[(index + offset) % len(endpoints)]
     record = finding.evidence[0]
-    mismatched_check = record.check.model_copy(update={"endpoint": "/other"})
+    check = record.check.model_copy(update={"endpoint": other_endpoint})
+    finding = finding.model_copy(
+        update={"endpoint": other_endpoint, "evidence": [record.model_copy(update={"check": check})]}
+    )
+    llm = RecordingLLM()
+
+    with pytest.raises(ValueError, match=f"requires endpoint {endpoints[index]}"):
+        BlueAgent(llm).propose_patch(finding, SOURCE, TARGET)
+
+    assert llm.calls == []
+
+
+@pytest.mark.parametrize("check_changes", [{"endpoint": "/other"}, {"cwe": "CWE-79"}])
+def test_rejects_mixed_reproduced_evidence(finding, check_changes):
+    record = finding.evidence[0]
+    mismatched_check = record.check.model_copy(update=check_changes)
     finding.evidence.append(record.model_copy(update={"check": mismatched_check}))
     llm = RecordingLLM()
 
@@ -204,8 +275,8 @@ def test_context_and_trusted_metadata(finding):
     assert feedback not in system_prompt
     assert json.loads(user_prompt) == {
         "finding": {
-            "cwe": "CWE-89",
-            "endpoint": ENDPOINT,
+            "cwe": finding.cwe.value,
+            "endpoint": finding.endpoint,
             "summary": finding.summary,
         },
         "target_file": target,
