@@ -90,8 +90,8 @@ def test_red_agent_returns_not_reproduced_for_benign_input() -> None:
     agent = RedAgent(llm_client=_BenignLLMClient(), app=app, app_file=app_file)
     finding = agent.investigate(CWEClass.SQLI, ScopePolicy())
     assert finding.reproduced is False
-    assert len(finding.evidence) == 1
-    assert finding.evidence[0].reproduced is False
+    assert len(finding.evidence) == 2
+    assert all(not e.reproduced for e in finding.evidence)
 
 
 def test_red_agent_autonomous_investigate_all() -> None:

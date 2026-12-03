@@ -1,4 +1,4 @@
-"""Bounded Python AST inspector for FastAPI route handlers."""
+"""Bounded Python AST inspector for FastAPI route handlers and local helpers."""
 
 import ast
 from dataclasses import dataclass
@@ -13,6 +13,17 @@ class EndpointSnippet:
     path: str
     function_name: str
     parameters: list[str]
+    start_line: int
+    end_line: int
+    source: str
+    called_helpers: list[str] | None = None
+
+
+@dataclass
+class HelperSnippet:
+    """Bounded AST-extracted summary of a non-route helper function."""
+
+    function_name: str
     start_line: int
     end_line: int
     source: str
@@ -33,6 +44,15 @@ def _extract_route_decorator(
         ):
             return dec.func.attr.upper(), dec.args[0].value
     return None
+
+
+def _collect_called_names(node: ast.AST) -> list[str]:
+    names: list[str] = []
+    for child in ast.walk(node):
+        if isinstance(child, ast.Call) and isinstance(child.func, ast.Name):
+            if child.func.id not in names:
+                names.append(child.func.id)
+    return names
 
 
 def inspect_fastapi_routes(
@@ -67,8 +87,41 @@ def inspect_fastapi_routes(
                 start_line=start,
                 end_line=end,
                 source=func_source,
+                called_helpers=_collect_called_names(node),
             )
         )
 
     snippets.sort(key=lambda s: s.start_line)
     return snippets
+
+
+def inspect_local_helpers(
+    file_path: Path, helper_names: set[str] | None = None
+) -> list[HelperSnippet]:
+    """Extract non-route helper functions from file_path for deeper dataflow context."""
+    source_text = file_path.read_text(encoding="utf-8")
+    tree = ast.parse(source_text)
+    lines = source_text.splitlines()
+
+    helpers: list[HelperSnippet] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        if _extract_route_decorator(node) is not None:
+            continue
+        if helper_names is not None and node.name not in helper_names:
+            continue
+
+        start = node.lineno
+        end = node.end_lineno or node.lineno
+        helpers.append(
+            HelperSnippet(
+                function_name=node.name,
+                start_line=start,
+                end_line=end,
+                source="\n".join(lines[start - 1 : end]),
+            )
+        )
+
+    helpers.sort(key=lambda h: h.start_line)
+    return helpers

@@ -74,6 +74,8 @@ def _render_finding(finding: Finding, snippets_by_path: dict) -> None:
                 expanded=True,
             ):
                 st.markdown(f"**Params:** `{json.dumps(ev.check.params)}`")
+                if ev.check.json_body:
+                    st.markdown(f"**JSON Body:** `{json.dumps(ev.check.json_body)}`")
                 st.markdown(f"**Rationale:** {ev.check.rationale}")
                 st.markdown(f"**HTTP Status:** `{ev.status_code}`")
                 st.markdown(f"**Guardrail & Verifier Notes:** {ev.notes}")
@@ -89,7 +91,7 @@ def main() -> None:
     )
     st.title("AutoSecOps — Autonomous Vulnerability Validation")
     st.caption(
-        "Evidence-driven Red Agent inspector for the local FastAPI benchmark (CWE-89, CWE-78, CWE-22)"
+        "Evidence-driven autonomous security auditor for local FastAPI applications"
     )
 
     policy = ScopePolicy()
@@ -103,27 +105,20 @@ def main() -> None:
             ["Live Gemini (gemini-3.5-flash-lite)", "Offline Mock Mode"],
             index=0,
         )
-        cwe_label = st.selectbox(
-            "Target Vulnerability Class",
-            [
-                "CWE-89 (SQL Injection)",
-                "CWE-78 (OS Command Injection)",
-                "CWE-22 (Path Traversal)",
-            ],
-        )
-        cwe_map = {
-            "CWE-89 (SQL Injection)": CWEClass.SQLI,
-            "CWE-78 (OS Command Injection)": CWEClass.CMDI,
-            "CWE-22 (Path Traversal)": CWEClass.PATH_TRAVERSAL,
-        }
-        selected_cwe = cwe_map[cwe_label]
+        max_rounds = st.slider("Adaptive Red Agent Rounds", min_value=1, max_value=3, value=2)
 
         run_audit = st.button(
-            "Full Autonomous Audit (Find Any Bug)",
+            "Run Autonomous Security Audit",
             type="primary",
             use_container_width=True,
         )
-        run_one = st.button("Run Targeted CWE Check", use_container_width=True)
+
+        with st.expander("Targeted Mode (Optional)", expanded=False):
+            custom_cwe = st.text_input(
+                "Target CWE / Weakness",
+                placeholder="e.g. CWE-89, XSS, SSRF, Broken Auth",
+            )
+            run_one = st.button("Run Targeted Check", use_container_width=True)
 
         st.divider()
         st.subheader("Enforced ScopePolicy")
@@ -138,20 +133,34 @@ def main() -> None:
         with st.spinner("Red Agent autonomously auditing all endpoints..."):
             try:
                 client = _build_llm_client(mode)
-                agent = RedAgent(llm_client=client, app=app, app_file=APP_FILE)
+                agent = RedAgent(
+                    llm_client=client,
+                    app=app,
+                    app_file=APP_FILE,
+                    max_rounds=max_rounds,
+                )
                 st.session_state["findings"] = agent.investigate_all(policy)
             except Exception as exc:
                 st.error(f"Run failed: {exc}")
 
     if run_one:
-        with st.spinner(f"Red Agent investigating {selected_cwe.value}..."):
-            try:
-                client = _build_llm_client(mode)
-                agent = RedAgent(llm_client=client, app=app, app_file=APP_FILE)
-                finding = agent.investigate(selected_cwe, policy)
-                st.session_state["findings"] = [finding]
-            except Exception as exc:
-                st.error(f"Run failed: {exc}")
+        target = custom_cwe.strip()
+        if not target:
+            st.warning("Enter a CWE or weakness name in Targeted Mode first.")
+        else:
+            with st.spinner(f"Red Agent investigating {target}..."):
+                try:
+                    client = _build_llm_client(mode)
+                    agent = RedAgent(
+                        llm_client=client,
+                        app=app,
+                        app_file=APP_FILE,
+                        max_rounds=max_rounds,
+                    )
+                    finding = agent.investigate(target, policy)
+                    st.session_state["findings"] = [finding]
+                except Exception as exc:
+                    st.error(f"Run failed: {exc}")
 
     if "findings" in st.session_state:
         for f in st.session_state["findings"]:
