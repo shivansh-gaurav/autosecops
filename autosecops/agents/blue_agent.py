@@ -73,7 +73,7 @@ class BlueAgent:
                 "target_file": target_file,
                 "source_code": source_code,
                 "evidence": [
-                    record.model_dump(mode="json", exclude={"check": {"headers"}})
+                    record.model_dump(mode="json")
                     for record in reproduced_evidence
                 ],
                 "attempt": attempt,
