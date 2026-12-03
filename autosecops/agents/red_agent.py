@@ -1,0 +1,113 @@
+"""Red Agent: AST-guided vulnerability investigation and bounded PoC execution."""
+
+from pathlib import Path
+
+from fastapi import FastAPI
+
+from autosecops.llm.base import LLMClient
+from autosecops.models import (
+    CWEClass,
+    EvidenceRecord,
+    Finding,
+    PoCCheck,
+    ScopePolicy,
+)
+from autosecops.tools.ast_inspector import EndpointSnippet, inspect_fastapi_routes
+from autosecops.tools.guardrails import ScopeViolationError
+from autosecops.tools.poc_runner import run_poc_check
+
+RED_SYSTEM_PROMPT = """You are the AutoSecOps Red Agent.
+Your job is to inspect allowlisted local FastAPI endpoint snippets and propose 1 to 3
+bounded, safe proof-of-concept (PoC) HTTP GET checks to test for the requested CWE.
+Never propose destructive payloads, external URLs, or endpoints not in the snippet list.
+
+Respond ONLY with a JSON object of the form:
+{
+  "summary": "Brief description of the suspected vulnerability",
+  "checks": [
+    {
+      "cwe": "CWE-89 | CWE-78 | CWE-22",
+      "method": "GET",
+      "endpoint": "/allowlisted/path",
+      "params": {"param_name": "payload"},
+      "rationale": "Why this payload tests the vulnerability",
+      "indicator_description": "What response proves reproduction"
+    }
+  ]
+}"""
+
+
+def _format_snippets(snippets: list[EndpointSnippet]) -> str:
+    blocks: list[str] = []
+    for s in snippets:
+        blocks.append(
+            f"Endpoint: {s.http_method} {s.path} (lines {s.start_line}-{s.end_line})\n"
+            f"```python\n{s.source}\n```"
+        )
+    return "\n\n".join(blocks)
+
+
+class RedAgent:
+    """Inspects local FastAPI routes and executes bounded PoCs to produce a Finding."""
+
+    def __init__(
+        self,
+        llm_client: LLMClient,
+        app: FastAPI,
+        app_file: Path,
+        rel_app_path: str = "benchmark_app/main.py",
+    ) -> None:
+        self.llm_client = llm_client
+        self.app = app
+        self.app_file = app_file
+        self.rel_app_path = rel_app_path
+
+    def investigate(self, target_cwe: CWEClass, policy: ScopePolicy) -> Finding:
+        """Inspect allowlisted endpoints, propose PoCs via LLM, and execute them."""
+        snippets = inspect_fastapi_routes(
+            self.app_file, allowed_endpoints=policy.allowed_endpoints
+        )
+        user_prompt = (
+            f"Target CWE: {target_cwe.value}\n"
+            f"Allowed endpoints: {policy.allowed_endpoints}\n\n"
+            f"Code snippets:\n{_format_snippets(snippets)}"
+        )
+
+        payload = self.llm_client.generate_json(RED_SYSTEM_PROMPT, user_prompt)
+        summary = str(payload.get("summary", f"Investigation for {target_cwe.value}"))
+        raw_checks = payload.get("checks", [])[:3]
+
+        evidence: list[EvidenceRecord] = []
+        primary_endpoint = policy.allowed_endpoints[0] if policy.allowed_endpoints else ""
+
+        for item in raw_checks:
+            check = PoCCheck(
+                cwe=target_cwe,
+                method=str(item.get("method", "GET")).upper(),
+                endpoint=str(item.get("endpoint", "")),
+                params={str(k): str(v) for k, v in dict(item.get("params", {})).items()},
+                rationale=str(item.get("rationale", "")),
+                indicator_description=str(item.get("indicator_description", "")),
+            )
+            primary_endpoint = check.endpoint or primary_endpoint
+            try:
+                record = run_poc_check(self.app, check, policy)
+            except ScopeViolationError as exc:
+                record = EvidenceRecord(
+                    check=check,
+                    status_code=0,
+                    response_body="",
+                    reproduced=False,
+                    notes=f"Blocked by guardrail: {exc}",
+                )
+            evidence.append(record)
+
+        reproduced = any(rec.reproduced for rec in evidence)
+        return Finding(
+            cwe=target_cwe,
+            endpoint=primary_endpoint,
+            file_path=self.rel_app_path,
+            summary=summary,
+            reproduced=reproduced,
+            evidence=evidence,
+        )
