@@ -10,3 +10,10 @@ runs/
 *.db
 .env
 .DS_Store
+
+# Local planning notes (keep only README.md in repo)
+IMPLEMENTATION_PLAN.md
+SIMPLE_PLAN.md
+DEVICE1_PLAN.md
+DEVICE2_PLAN.md
+plan.md
