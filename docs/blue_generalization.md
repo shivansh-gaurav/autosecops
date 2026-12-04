@@ -50,8 +50,63 @@ candidate run has its own container with networking disabled, a non-root
 user, bounded resources and output, read-only mounts containing only worker
 inputs, and a small disposable tmpfs for fictional files. No Docker socket,
 host secrets, or repository mounts are passed. There is no host execution
-fallback. Candidate sources are transient and excluded from the output report.
+fallback. Candidate sources are excluded from stdout and are transient when
+evidence retention is disabled.
 The regression cases are narrow and worker observations share a process with
 candidate code. Results provide evidence of observed fixture behavior, with
 security effectiveness, adversarial worker integrity, and broader model
 generalization outside the measured scope.
+
+## Retain local evidence for a development rerun
+
+The original four-call run reported seed-catalog 2/4 (FAIL), parcel-count
+4/5 (FAIL), card-reader 4/4 (PASS), and distance-units 3/3 (PASS). Those
+candidates were not retained. The parcel-count requirement may have been
+ambiguous about booleans. Which assertion failed, and whether that ambiguity
+contributed, remain unconfirmed.
+
+With `GEMINI_API_KEY` already exported securely and an explicit model ID
+selected, run the following from the evaluation checkout. This is a bounded
+**development rerun on the same cases**, separate from the original run and
+from any independent generalization evaluation.
+
+```sh
+evidence_dir="$(mktemp -d /tmp/autosecops-development-evidence.XXXXXXXX)"
+PYTHONDONTWRITEBYTECODE=1 python -m autosecops.evaluation.blue_generalization \
+  --live --model YOUR_MODEL_ID --output-dir "$evidence_dir"
+```
+
+The output directory must already exist outside all Git checkouts. Each
+invocation creates a unique mode-0700 run directory containing mode-0600 JSON
+files. `run.json` records the run ID, UTC timestamp, commit, model, mode, and
+case IDs. Each attempted provider call saves the exact model-visible system
+and user prompt in a separate prompt file. Case files save parsed candidate
+source, a unified diff for inspection, expected and observed check values,
+per-check outcomes, source hashes, actual provider counts, and timing.
+Worker timeouts and worker failures have distinct case reasons. Complete
+batches distinguish wrong values from exceptions during probe invocation or
+result serialization. A worker failure can leave only expected values
+available. `report.json` contains the summary and `sha256.json` hashes the
+saved files. Source and artifact hashes describe retained text after
+credential redaction.
+
+The exporter captures prompts and fixture evidence rather than HTTP
+requests, authentication headers, environment dumps, raw provider responses,
+or diagnostic streams. It redacts the configured Gemini credential if it
+appears in captured strings. Treat candidate source, diffs, and observations
+as untrusted text. Keep them outside Git and do not execute artifacts during
+inspection. Retention adds diagnostics while preserving scoring, call limits,
+timeouts, and the original case expectations. It does not establish repair
+quality or security effectiveness.
+
+The retained development run isolated the parcel-count failure to the boolean
+probe. The candidate corrected both numeric bounds and retained Python's
+`isinstance(count, int)` check, so it returned `True` where the probe expected
+`None`. The model-visible integer requirement did not explicitly exclude
+booleans. The fixture and prompt retain their existing behavior.
+
+That run's seed-catalog outcome, `PROVIDER_OR_WORKER_ERROR`, does not identify
+the failing boundary. Future reports use `PROVIDER_ERROR` for exceptions
+inside provider setup or invocation, `INVALID_RESPONSE` for Blue's normal
+parser rejection, and `WORKER_ERROR` for other worker failures. Invocation
+counts and deadlines are unchanged, and diagnostic messages remain excluded.
