@@ -7,11 +7,24 @@
 :root{--ink:#191722;--muted:#57565e;--paper:#f4f3ee;--line:#cecdc8;--violet:#6848e5;--mono:"IBM Plex Mono",ui-monospace,monospace;color-scheme:light}*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:16px "DM Sans",Arial,sans-serif}[hidden]{display:none!important}button,a{font:inherit}button{cursor:pointer}a{color:inherit;text-decoration:none}button:focus-visible,a:focus-visible{outline:3px solid #7646e8;outline-offset:4px}.wrap{width:min(1450px,100%);margin:auto;padding-inline:clamp(18px,5vw,84px)}header{border-bottom:1px solid var(--line)}header .wrap,nav,.brand,.pill,.topline,.panel-head,.bar,.stage,.buttons,.back{display:flex;align-items:center}header .wrap{height:70px;justify-content:space-between}nav,.brand,.buttons{gap:13px}.brand{font-weight:750;font-size:22px;letter-spacing:-1.35px}.brandmark{width:31px;height:34px;position:relative;display:inline-grid;place-items:center}.brandmark i{position:absolute;width:21px;height:16px;border:2px solid var(--ink);background:var(--paper);transform:rotate(-31deg) skewX(20deg);top:4px;left:4px}.brandmark i:nth-child(2){top:9px}.brandmark i:nth-child(3){top:14px;background:#b9a6ff}.nav-link{font:13px var(--mono);padding:8px}.pill{gap:16px;border:1px solid #96959a;border-radius:30px;padding:9px 14px;font-size:13px;font-weight:650}.pill:hover{background:white}.hero{position:relative;overflow:hidden;isolation:isolate;border-bottom:1px solid var(--line);background:radial-gradient(ellipse at 80% 30%,#e6dfff 0,transparent 56%),linear-gradient(115deg,#f4f3ee 24%,#f1f0eb 60%,#e7e5f1)}.hero .wrap{display:grid;grid-template-columns:.94fr 1.06fr;align-items:center;gap:8px}.intro{padding:55px 0 58px;position:relative;z-index:1}.eyebrow,.micro,.file,.counter{font:11px/1.4 var(--mono);letter-spacing:.06em}.eyebrow{text-transform:uppercase;display:flex;align-items:center;gap:9px;color:#494650}.eyebrow:before{content:"";width:9px;height:9px;border-radius:2px;background:var(--violet)}h1,h2,h3,p{margin:0}h1{font-family:"Bricolage Grotesque",Arial,sans-serif;font-size:clamp(62px,6.75vw,102px);font-weight:600;letter-spacing:-.081em;line-height:.94;margin:22px 0}h1 em{font:italic 1.05em/.93 Georgia,serif;color:#6644ce;letter-spacing:-.086em}.intro p{color:var(--muted);font-size:clamp(16px,1.25vw,19px);line-height:1.5;max-width:390px}.buttons{gap:12px;flex-wrap:wrap;margin-top:24px}.open,.tour{display:inline-flex;gap:13px;align-items:center;border-radius:7px;padding:13px 17px;font-size:14px;font-weight:650;min-height:45px}.open{background:var(--ink);color:white}.open:hover{background:#40344e}.tour{border:1px solid #b7b3bb;background:#ffffff48;color:var(--ink)}.tour:hover{background:#fff}.art{position:relative;min-width:0;width:100%;height:clamp(340px,31.5vw,458px);margin:8px 0;align-self:center}.art canvas{display:block;width:100%;height:100%}.panel-head{margin:29px 0 15px;gap:16px;justify-content:space-between}.panel-head h2{font-size:clamp(24px,2.35vw,34px);letter-spacing:-.06em;font-weight:650}.counter{color:#605f67}.studio{display:grid;grid-template-columns: minmax(270px,.75fr) minmax(0,1.5fr);gap:16px;align-items:stretch;margin-bottom:34px}.stage-list{display:grid;gap:5px;align-content:start}.stage{width:100%;border:1px solid transparent;border-radius:8px;padding:12px 13px;gap:13px;color:var(--ink);text-align:left;background:transparent}.stage:hover{background:#e8e6e2}.stage[aria-pressed=true]{background:#e6dfff;border-color:#c7b7fb}.stage .num{font:11px var(--mono);color:#585360}.stage b{font-size:16px;font-weight:620}.stage .arrow{margin-left:auto;opacity:0}.stage[aria-pressed=true] .arrow{opacity:1}.evidence{background:#20202a;color:#eeeef2;border:1px solid #2d2c38;border-radius:12px;overflow:hidden}.bar{justify-content:space-between;gap:12px;background:#292935;padding:10px 18px;color:#cfccda;border-bottom:1px solid #403f4c}.bar .micro{color:#dacaef;letter-spacing:0}.file{overflow-wrap:anywhere}.file:before{content:"";display:inline-block;width:7px;height:7px;margin-right:8px;border-radius:50%;background:#bdadff}.evidence-body{padding:17px 19px;min-height:112px}.evidence-body h3{font-size:18px;letter-spacing:-.03em;margin-bottom:7px}.evidence-body p{line-height:1.5;color:#cfccd9;font-size:14px}.snippet{margin:10px 0 0;font:12px/1.6 var(--mono);color:#bfedc1;white-space:pre-wrap;overflow-wrap:anywhere}.marks{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}.check{border:1px solid #477052;color:#b7efbf;border-radius:4px;padding:5px 8px;font:11px var(--mono)}#desk-wrap{background:#0b0e15}.back{height:42px;color:#d3d9ee;padding:0 22px;width:fit-content;font-size:14px}iframe{display:block;width:100%;height:calc(100vh - 42px);border:0}
 @media(max-width:815px){.intro{padding-block:40px}.hero .wrap{grid-template-columns:.92fr 1.08fr}.art{height:315px}.studio{grid-template-columns:.77fr 1.23fr}.buttons{gap:6px}.open,.tour{padding:11px}.wrap{padding-inline:22px}}
 @media(max-width:620px){header .wrap{height:56px}.brand{font-size:20px}.nav-link{display:none}.pill{padding:7px 11px}.hero .wrap{display:block}.intro{padding:25px 0 3px}.eyebrow{font-size:10px}h1{font-size:clamp(54px,12vw,72px);margin:12px 0}.intro p{font-size:15px;max-width:335px}.buttons{margin-top:16px}.art{height:clamp(220px,57vw,310px);margin:0 0 4px}.panel-head{margin:18px 0 10px}.studio{grid-template-columns:1fr;gap:8px}.stage-list{grid-template-columns:repeat(3,1fr);gap:3px}.stage{justify-content:center;gap:5px;padding:9px 2px}.stage b{font-size:13px}.stage .num{font-size:9px}.stage .arrow{display:none}.wrap{padding-inline:16px}.evidence-body{min-height:100px}.counter{font-size:10px}.panel-head h2{font-size:23px}}
+
+.theme-button{border:1px solid var(--line);background:var(--paper);color:var(--ink);border-radius:50%;font:20px/1 Georgia;cursor:pointer;width:35px;height:35px}
+.art{margin-bottom:42px}.art-controls{position:absolute;bottom:-23px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:10px;padding:7px 13px;background:var(--paper);color:var(--ink);border:1px solid var(--line);border-radius:20px;white-space:nowrap;font:11px var(--mono)}
+.art-controls input{width:86px;accent-color:var(--violet);cursor:ew-resize}
+#stack{cursor:default}.theme-button:hover,.pill:hover{border-color:var(--violet)}
+html[data-theme=night]{color-scheme:dark;--paper:#161621;--ink:#f4edff;--muted:#c2bdd0;--line:#474254;--violet:#bca3ff}
+html[data-theme=night] .hero{background:radial-gradient(ellipse at 77% 38%,#403254 0,transparent 57%),linear-gradient(115deg,#191822,#222133)}
+html[data-theme=night] .eyebrow,html[data-theme=night] .counter,html[data-theme=night] .num{color:var(--muted)}
+html[data-theme=night] h1 em{color:#bfabff}html[data-theme=night] .open{background:#d0baff;color:#211832}
+html[data-theme=night] .tour,html[data-theme=night] .pill:hover,html[data-theme=night] .stage:hover{background:#333041}
+html[data-theme=night] .stage[aria-pressed=true]{background:#3f3259;border-color:#796194}
+html[data-theme=night] .evidence{border-color:#4f485c}html[data-theme=night] .bar{background:#312b3f}
+@media(max-width:620px){nav{gap:7px}.art{margin-bottom:37px}.art-controls{bottom:-24px}}
 </style>
 </head><body>
-<div id="home"><header><div class="wrap"><a class="brand" href="#home"><span class="brandmark" aria-hidden="true"><i></i><i></i><i></i></span>AutoSecOps</a><nav aria-label="Main"><a class="nav-link" href="#case">Sample walkthrough</a><a class="pill" href="#review">Workspace <span aria-hidden="true">→</span></a></nav></div></header>
+<div id="home"><header><div class="wrap"><a class="brand" href="#home"><span class="brandmark" aria-hidden="true"><i></i><i></i><i></i></span>AutoSecOps</a><nav aria-label="Main"><a class="nav-link" href="#case">Sample walkthrough</a><button class="theme-button" type="button" id="theme" aria-label="Switch to night theme" title="Switch to night theme">☾</button><a class="pill" href="#review">Workspace <span aria-hidden="true">→</span></a></nav></div></header>
 <main><section class="hero"><div class="wrap"><div class="intro"><div class="eyebrow">Security patch review</div><h1>Every fix has<br><em>a story.</em></h1><p>Trace a finding through the proposed patch and the checks that put it to the test.</p><div class="buttons"><a class="open" href="#review">Open Patch Review <span aria-hidden="true">→</span></a><button class="tour" id="tour" type="button">▷ Play walkthrough</button></div></div>
-<div class="art"><canvas id="stack" role="img" aria-label="Three stacked review layers representing the finding, patch, and verification."></canvas></div></div></section>
+<div class="art"><canvas id="stack" role="img" aria-label="Three stacked review layers representing the finding, patch, and verification."></canvas><label class="art-controls">Layer spacing <input type="range" id="spacing" min="0" max="100" value="65"></label></div></div></section>
 <section id="case" class="wrap" aria-labelledby="case-title"><div class="panel-head"><h2 id="case-title">Inside a sample run</h2><span class="counter">demo-014 · CWE-89</span></div>
 <div class="studio"><div class="stage-list" role="group" aria-label="Select a walkthrough stage">
 <button class="stage" type="button" aria-pressed="true"><span class="num">01</span><b>Finding</b><span class="arrow" aria-hidden="true">→</span></button>
@@ -112,6 +125,39 @@ function sheet(index) {
 }
 const sheets=[0,1,2].map(sheet);
 let pointerX=0,pointerY=0;
+let sheetRegions=[];
+const spacing=$('spacing');
+spacing.addEventListener('input',paint);
+function setTheme(night) {
+  document.documentElement.dataset.theme=night?'night':'day';
+  const label=night?'Switch to day theme':'Switch to night theme';
+  $('theme').textContent=night?'☼':'☾';
+  $('theme').title=label;
+  $('theme').setAttribute('aria-label',label);
+  paint();
+}
+$('theme').onclick=()=>{
+  const night=document.documentElement.dataset.theme!=='night';
+  setTheme(night);
+  try{localStorage.setItem('autosecops-studio-theme',night?'night':'day')}catch{}
+};
+function layerAt(event){
+  const rect=canvas.getBoundingClientRect();
+  const x=event.clientX-rect.left,y=event.clientY-rect.top;
+  // Polygons are stored front to back so overlapping sheets select the visible one.
+  for(const {points,layer} of sheetRegions){
+    const crosses=points.map(([ax,ay],i)=>{
+      const [bx,by]=points[(i+1)%points.length];
+      return (bx-ax)*(y-ay)-(by-ay)*(x-ax);
+    });
+    if(crosses.every(v=>v>=0)||crosses.every(v=>v<=0))return layer;
+  }
+  return -1;
+}
+canvas.addEventListener('click',event=>{
+  const layer=layerAt(event);
+  if(layer>=0){stopTour();selectStage(layer)}
+});
 function paint() {
   if(!ctx || !canvas.clientWidth || $('home').hidden)return;
   const w=canvas.clientWidth,h=canvas.clientHeight,dpr=Math.min(2,devicePixelRatio||1);
@@ -131,12 +177,22 @@ function paint() {
   ctx.save();ctx.scale(1,.29);const glow=ctx.createRadialGradient(0,414,0,0,414,205);
   glow.addColorStop(0,'#53427a55');glow.addColorStop(1,'#53427a00');ctx.fillStyle=glow;ctx.fillRect(-210,209,420,410);ctx.restore();
   const sides=['#6b4aa2','#b4675b','#598368'];
-  const heights=[-65,2,69];
+  const gap=17+Number(spacing.value)*.70;
+  const heights=[2-gap,2,2+gap];
+  sheetRegions=[];
+  const night=document.documentElement.dataset.theme==='night';
   for(let i=2;i>=0;i--){
     const dx=pointerX*(3-i)*2+(selected===i?-7:0),dy=heights[i]+pointerY*(2-i)*1.5-(selected===i?11:0);
     const a=.50,b=-.195,c=.46,d=.238,ox=dx-229,oy=dy+7;
     const corners=[[0,0],[560,0],[560,400],[0,400]].map(([x,y])=>[a*x+c*y+ox,b*x+d*y+oy]);
-    ctx.save();ctx.translate(ox,oy);ctx.transform(a,b,c,d,0,0);ctx.drawImage(sheets[i],0,0);ctx.restore();
+    sheetRegions.unshift({layer:i,points:corners.map(([x,y])=>[w/2+x*scale,h/2+y*scale])});
+    ctx.save();ctx.translate(ox,oy);ctx.transform(a,b,c,d,0,0);ctx.drawImage(sheets[i],0,0);
+    if(selected===i && (pointerX || pointerY)){
+      const center=260+pointerX*210, sheen=ctx.createLinearGradient(center-75,0,center+75,35);
+      sheen.addColorStop(0,'#ffffff00');sheen.addColorStop(.5,'#fffffe60');sheen.addColorStop(1,'#ffffff00');
+      ctx.fillStyle=sheen;ctx.fillRect(0,0,560,400);
+    }
+    ctx.restore();
     for(const j of [2,3]){
       const p=corners[j],q=corners[(j+1)%4];ctx.beginPath();ctx.moveTo(...p);ctx.lineTo(...q);ctx.lineTo(q[0],q[1]+6);ctx.lineTo(p[0],p[1]+6);ctx.closePath();ctx.fillStyle=sides[i];ctx.fill();
     }
@@ -144,11 +200,12 @@ function paint() {
   }
   // Match the active sheet to its stage using a leader outside the artwork.
   const y=heights[selected]+25;
-  ctx.strokeStyle='#635574';ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(143,y);ctx.lineTo(192,y+15);ctx.lineTo(226,y+15);ctx.stroke();
-  ctx.fillStyle='#332b40';ctx.beginPath();ctx.arc(143,y,2.7,0,Math.PI*2);ctx.fill();
+  ctx.strokeStyle=night?'#cabbdd':'#635574';ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(143,y);ctx.lineTo(192,y+15);ctx.lineTo(226,y+15);ctx.stroke();
+  ctx.fillStyle=night?'#ece1ff':'#332b40';ctx.beginPath();ctx.arc(143,y,2.7,0,Math.PI*2);ctx.fill();
   ctx.font='bold 10px monospace';ctx.fillText('0'+(selected+1),231,y+18);
 }
 canvas.addEventListener('pointermove',e=>{
+  canvas.style.cursor=layerAt(e)>=0?'pointer':'default';
   if(reduced.matches || e.pointerType!=='mouse')return;
   const rect=canvas.getBoundingClientRect();
   pointerX=2*(e.clientX-rect.left)/rect.width-1;pointerY=2*(e.clientY-rect.top)/rect.height-1;paint()
@@ -173,5 +230,6 @@ function route(){
   }
   document.title=review?'Patch Review · AutoSecOps':'AutoSecOps · Review studio';paint()
 }
+try{setTheme(localStorage.getItem('autosecops-studio-theme')==='night')}catch{setTheme(false)}
 window.addEventListener('hashchange',route);route();
 </script></body></html>
