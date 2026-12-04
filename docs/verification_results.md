@@ -1,7 +1,12 @@
 # Standalone verification result validation
 
-**The validator is not integrated into the orchestrator. The earlier workflow
- defects remain unresolved until integration is implemented and tested separately.**
+The orchestrator validates the returned batch against the original requested
+checks before interpreting any reproduced flags. Invalid batches set
+`verification.reattack_blocked` to false and record validation reasons in
+`verification.reattack_details`. A valid batch still requires every check to be
+reported as blocked and functional verification to pass before the existing
+workflow can report success. This integration leaves retry policy and handling
+of exceptions outside the returned result batch as they were.
 
 Call `validate_verification_results(expected_checks, observed_records)` with
 lists or tuples of `PoCCheck` and `EvidenceRecord` objects or their complete

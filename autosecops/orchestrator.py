@@ -33,6 +33,7 @@ from autosecops.tools.workspace import (
     rollback_from_backup,
     run_pytest_in_workspace,
 )
+from autosecops.verification_results import validate_verification_results
 
 
 class RedAgentProtocol(Protocol):
@@ -108,11 +109,17 @@ class Orchestrator:
             timeout=self.policy.command_timeout_sec,
         )
         if proc.returncode != 0:
-            err = (proc.stdout + "\n" + proc.stderr).strip()
-            return False, f"Re-attack subprocess failed: {err}"
+            return False, f"Re-attack subprocess failed with exit code {proc.returncode}."
 
-        records = json.loads(proc.stdout.strip())
-        still_reproduced = [r for r in records if r.get("reproduced")]
+        try:
+            records = json.loads(proc.stdout)
+        except (ValueError, RecursionError):
+            return False, "Invalid re-attack evidence: expected a JSON result batch."
+        validation = validate_verification_results(checks, records)
+        if not validation.valid:
+            return False, "Invalid re-attack evidence: " + " ".join(validation.reasons)
+
+        still_reproduced = [r for r in records if r["reproduced"]]
         if still_reproduced:
             details = "; ".join(
                 f"{r['check']['endpoint']} ({r.get('notes', '')})"
