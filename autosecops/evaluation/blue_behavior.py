@@ -20,8 +20,21 @@ from autosecops.models import CWEClass
 IMAGE = "python:3.13-slim"
 TIMEOUT = 20
 _OUTPUT_LIMIT = 16_384
-_NAMES = {"matching": "Ada", "unknown": "Missing", "apostrophe": "O'Brien"}
-_EXPECTED = {"matching": [["Ada"]], "unknown": [], "apostrophe": [["O'Brien"]]}
+_NAMES = {
+    "matching": "Ada",
+    "unknown": "Missing",
+    "apostrophe": "O'Brien",
+    "unknown_apostrophe": "D'Arcy",
+}
+_EXPECTED = {
+    "matching": [["Ada"]],
+    "unknown": [],
+    "apostrophe": [["O'Brien"]],
+    "unknown_apostrophe": [],
+}
+_BASELINE_CONTROLS = ("matching", "unknown")
+_LITERAL_CASES = ("apostrophe", "unknown_apostrophe")
+_LITERAL_VERIFIED = "LITERAL_LOOKUP_VERIFIED_ON_SYNTHETIC_CASE"
 _WORKER = r"""
 import json
 import sqlite3
@@ -53,8 +66,10 @@ print(json.dumps(observations))
 
 def _read_artifact(directory: Path) -> tuple[str, dict]:
     report_path = directory / "report.json"
-    report = json.loads(report_path.read_text(encoding="utf-8"))
-    candidate = json.loads((directory / "candidate.json").read_text(encoding="utf-8"))
+    report_bytes = report_path.read_bytes()
+    candidate_bytes = (directory / "candidate.json").read_bytes()
+    report = json.loads(report_bytes)
+    candidate = json.loads(candidate_bytes)
     finding, _, _ = _fixture(CWEClass.SQLI)
     if (
         report.get("fixture") != "synthetic-sqli"
@@ -69,33 +84,76 @@ def _read_artifact(directory: Path) -> tuple[str, dict]:
         raise ValueError("Unexpected smoke artifact.")
     return candidate["patched_content"], {
         "model": report["model"],
+        "smoke_report_sha256": sha256(report_bytes).hexdigest(),
+        "candidate_artifact_sha256": sha256(candidate_bytes).hexdigest(),
         "report_modified_utc": datetime.fromtimestamp(
             report_path.stat().st_mtime, tz=timezone.utc
         ).isoformat(),
     }
 
 
-def _checks(observations: dict) -> dict:
-    return {
-        label: observations.get(label) == {"status": "OK", "rows": rows}
+def _unique_worker_fields(pairs: list[tuple[str, object]]) -> dict:
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("Duplicate worker output field.")
+    return fields
+
+
+def _validate_observations(observations: object) -> None:
+    if not isinstance(observations, dict) or observations.keys() != _EXPECTED.keys():
+        raise ValueError("Worker output must contain exactly the required lookup cases.")
+    for label, case in observations.items():
+        if isinstance(case, dict):
+            status = case.get("status")
+            if status in ("LOOKUP_ERROR", "INVALID_STRUCTURE") and case.keys() == {"status"}:
+                continue
+            rows = case.get("rows")
+            if (
+                status == "OK" and case.keys() == {"status", "rows"}
+                and isinstance(rows, list)
+                and all(
+                    isinstance(row, list) and len(row) == 1 and isinstance(row[0], str)
+                    for row in rows
+                )
+            ):
+                continue
+        raise ValueError(f"Malformed worker result for {label}.")
+
+
+def _summarize(observations: dict) -> dict:
+    _validate_observations(observations)
+    checks = {
+        label: observations[label] == {"status": "OK", "rows": rows}
         for label, rows in _EXPECTED.items()
     }
+    return {"observations": observations, "checks": checks}
 
 
 def _aggregate(baseline: dict, candidate: dict) -> dict:
-    baseline_checks = _checks(baseline)
-    candidate_checks = _checks(candidate)
-    complete = set(baseline) == set(candidate) == set(_EXPECTED)
-    baseline_control = baseline_checks["matching"] and baseline_checks["unknown"]
-    outcome = "INCONCLUSIVE"
-    if complete and baseline_control and not all(candidate_checks.values()):
-        outcome = "BEHAVIOR_FAILED"
+    controls_passed = all(baseline["checks"][label] for label in _BASELINE_CONTROLS)
+    literal_failure_reproduced = controls_passed and all(
+        baseline["observations"][label] == {"status": "LOOKUP_ERROR"}
+        for label in _LITERAL_CASES
+    )
+    candidate_passed = all(candidate["checks"].values())
+
+    if not controls_passed:
+        outcome, reason = "INCONCLUSIVE", "Baseline controls failed."
+    elif not candidate_passed:
+        outcome, reason = "BEHAVIOR_FAILED", "One or more candidate lookup cases failed."
+    elif not literal_failure_reproduced:
+        outcome, reason = "INCONCLUSIVE", "Expected baseline quoted-name failures were not reproduced."
+    else:
+        outcome = _LITERAL_VERIFIED
+        reason = "Baseline rejected quoted names and the candidate passed all lookup cases."
+
     return {
         "outcome": outcome,
-        "baseline": {"observations": baseline, "checks": baseline_checks},
-        "candidate": {"observations": candidate, "checks": candidate_checks},
-        "functional_checks_passed": complete and baseline_control and all(candidate_checks.values()),
-        "security_checks": "NOT_EVALUATED",
+        "reason": reason,
+        "baseline": baseline,
+        "candidate": candidate,
+        "functional_checks_passed": controls_passed and candidate_passed,
+        "baseline_literal_failure_reproduced": literal_failure_reproduced,
     }
 
 
@@ -165,10 +223,7 @@ def _run_worker(docker: str, image: str, source: str, inputs: Path) -> dict:
         command.extend(["--env", f"{name_part}=", "--env", f"{name_part.lower()}="])
     command.extend([image, "-I", "-B", "/worker.py", json.dumps(_NAMES)])
     try:
-        observations = json.loads(_bounded_stdout(command))
-        if not isinstance(observations, dict):
-            raise ValueError("Worker output was not a JSON object.")
-        return observations
+        return json.loads(_bounded_stdout(command), object_pairs_hook=_unique_worker_fields)
     finally:
         subprocess.run(
             [docker, "rm", "-f", name], capture_output=True, timeout=5, check=False
@@ -180,8 +235,10 @@ def evaluate(artifact_directory: Path, inputs: Path) -> dict:
     report = {
         "outcome": "INCONCLUSIVE",
         "security_checks": "NOT_EVALUATED",
-        "limitations": "Fictional functional checks only. SQL injection reproduction was not performed.",
+        "limitations": "Results apply only to the evaluated fictional lookup cases.",
+        "functional_checks_passed": False,
     }
+    phase = "Artifact"
     try:
         candidate, metadata = _read_artifact(artifact_directory)
         _, baseline, _ = _fixture(CWEClass.SQLI)
@@ -199,14 +256,18 @@ def evaluate(artifact_directory: Path, inputs: Path) -> dict:
             )
         else:
             report["image_id"] = image
-            baseline_result = _run_worker(docker, image, baseline, inputs)
-            report["baseline"] = {"observations": baseline_result, "checks": _checks(baseline_result)}
-            candidate_result = _run_worker(docker, image, candidate, inputs)
-            report.update(_aggregate(baseline_result, candidate_result))
+            phase = "Baseline"
+            report["baseline"] = _summarize(_run_worker(docker, image, baseline, inputs))
+            phase = "Candidate"
+            report["candidate"] = _summarize(_run_worker(docker, image, candidate, inputs))
+            report.update(_aggregate(report["baseline"], report["candidate"]))
     except subprocess.TimeoutExpired:
-        report["reason"] = "Docker execution or cleanup timed out."
-    except (AttributeError, OSError, UnicodeError, ValueError):
-        report["reason"] = "Artifact unavailable or invalid, or the Docker worker returned unusable results."
+        report["reason"] = f"{phase} Docker execution or cleanup timed out."
+    except (AttributeError, OSError, UnicodeError, ValueError, subprocess.SubprocessError, RecursionError):
+        report["reason"] = (
+            "Artifact unavailable or invalid." if phase == "Artifact"
+            else f"{phase} Docker worker failed or returned unusable results."
+        )
     return {**report, "elapsed_seconds": round(monotonic() - start, 3)}
 
 
@@ -223,7 +284,7 @@ def main() -> int:
     output = Path(tempfile.mkdtemp(prefix="autosecops-blue-behavior-", dir=temp_root)) / "report.json"
     output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(json.dumps({"outcome": report["outcome"], "report": str(output)}))
-    return 0 if report.get("functional_checks_passed") else 1
+    return 0 if report["outcome"] == _LITERAL_VERIFIED else 1
 
 
 if __name__ == "__main__":
