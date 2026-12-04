@@ -1,5 +1,6 @@
 """Deterministic workflow orchestrator for AutoSecOps."""
 
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import json
 from pathlib import Path
@@ -8,7 +9,16 @@ import sys
 from typing import Protocol
 import uuid
 
-from autosecops.agents.blue_agent import BlueAgent
+from google.genai.errors import APIError
+from httpx import HTTPError
+from pydantic import ValidationError
+
+from autosecops.agents.blue_agent import (
+    BlueAgent,
+    BlueInputError,
+    BlueProviderError,
+    BlueResponseError,
+)
 from autosecops.models import (
     CWEClass,
     DecisionOutcome,
@@ -34,6 +44,18 @@ from autosecops.tools.workspace import (
     run_pytest_in_workspace,
 )
 from autosecops.verification_results import validate_verification_results
+
+
+class _ProviderFailure(Exception):
+    """An operational failure while requesting a Blue proposal."""
+
+
+@contextmanager
+def _blue_proposal():
+    try:
+        yield
+    except (BlueProviderError, APIError, HTTPError, OSError):
+        raise _ProviderFailure from None
 
 
 class RedAgentProtocol(Protocol):
@@ -69,6 +91,15 @@ class Orchestrator:
         report_path = self._run_dir(report.run_id) / "report.json"
         report_path.write_text(report.model_dump_json(indent=2), encoding="utf-8")
         return report_path
+
+    def _abort_attempt(
+        self, report: RunReport, reason: str, decision: DecisionOutcome
+    ) -> RunReport:
+        report.stage = WorkflowStage.ABORTED
+        report.decision = decision
+        self._log(report, reason)
+        self._save_report(report)
+        return report
 
     def _log(self, report: RunReport, message: str) -> None:
         ts = datetime.now(timezone.utc).strftime("%H:%M:%S")
@@ -169,8 +200,13 @@ class Orchestrator:
 
     def patch_and_verify_finding(self, finding: Finding) -> RunReport:
         """Run PATCH -> VERIFY -> DECIDE for an already-investigated Finding."""
-        finding = Finding.model_validate(finding.model_dump(mode="json"))
         run_id = f"run_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
+        try:
+            finding = Finding.model_validate(finding.model_dump(mode="json"))
+        except ValidationError:
+            cwe = finding.cwe if isinstance(finding.cwe, str) else "unknown"
+            report = RunReport(run_id=run_id, target_cwe=cwe)
+            return self._abort_attempt(report, "Invalid finding input.", DecisionOutcome.FAIL)
         cwe_enum = (
             finding.cwe
             if isinstance(finding.cwe, CWEClass)
@@ -202,26 +238,31 @@ class Orchestrator:
                 norm = normalize_rel_path(rel)
                 path = self.project_root / norm
                 if path.is_file():
-                    originals[norm] = path.read_text(encoding="utf-8")
+                    try:
+                        originals[norm] = path.read_text(encoding="utf-8")
+                    except (UnicodeError, OSError):
+                        raise BlueInputError("A candidate source file is unreadable.") from None
             originals.setdefault(target_rel, original_content)
-            patch_set = self.blue_agent.propose_patches(
-                finding=finding,
-                sources=originals,
-                attempt=attempt,
-                error_feedback=error_feedback,
-            )
+            with _blue_proposal():
+                patch_set = self.blue_agent.propose_patches(
+                    finding=finding,
+                    sources=originals,
+                    attempt=attempt,
+                    error_feedback=error_feedback,
+                )
             diffs = validate_and_diff_patch_set(patch_set.patches, originals, self.policy)
             for patch, diff in zip(patch_set.patches, diffs):
                 patch.unified_diff = diff
             return patch_set.patches, diffs
 
-        candidate = self.blue_agent.propose_patch(
-            finding=finding,
-            source_code=original_content,
-            target_file=target_rel,
-            attempt=attempt,
-            error_feedback=error_feedback,
-        )
+        with _blue_proposal():
+            candidate = self.blue_agent.propose_patch(
+                finding=finding,
+                source_code=original_content,
+                target_file=target_rel,
+                attempt=attempt,
+                error_feedback=error_feedback,
+            )
         diff = validate_and_diff_patch(
             candidate.target_file,
             original_content,
@@ -233,13 +274,22 @@ class Orchestrator:
 
     def _patch_and_verify(self, report: RunReport, finding: Finding) -> RunReport:
         reproduced_checks = [ev.check for ev in finding.evidence if ev.reproduced]
-        target_rel = normalize_rel_path(finding.file_path)
-        original_path = self.project_root / target_rel
-        original_content = original_path.read_text(encoding="utf-8")
+        try:
+            target_rel = normalize_rel_path(finding.file_path)
+            if target_rel not in self.policy.allowed_editable_files:
+                raise ScopeViolationError("Finding target is outside the allowed scope.")
+            original_content = (self.project_root / target_rel).read_text(encoding="utf-8")
+        except (ScopeViolationError, ValueError, OSError):
+            return self._abort_attempt(
+                report, "Finding target is out of scope or source is unreadable.", DecisionOutcome.FAIL
+            )
 
         error_feedback = ""
         for attempt in range(1, self.policy.max_retries + 1):
             report.attempts = attempt
+            report.patch = None
+            report.patches = []
+            report.verification = None
             report.stage = WorkflowStage.PATCH
             self._log(report, f"PATCH attempt {attempt}/{self.policy.max_retries}")
 
@@ -249,6 +299,12 @@ class Orchestrator:
                 )
                 report.patches = patches
                 report.patch = patches[0]
+            except _ProviderFailure:
+                return self._abort_attempt(report, "Blue provider failed.", DecisionOutcome.INCONCLUSIVE)
+            except BlueResponseError:
+                return self._abort_attempt(report, "Blue returned a malformed proposal.", DecisionOutcome.FAIL)
+            except BlueInputError:
+                return self._abort_attempt(report, "Blue rejected the repair input.", DecisionOutcome.FAIL)
             except ScopeViolationError as exc:
                 report.verification = VerificationResult(
                     syntax_ok=True,
@@ -282,12 +338,17 @@ class Orchestrator:
             for patch in patches:
                 apply_patch_in_workspace(ws_dir, patch.target_file, patch.patched_content)
 
-            pytest_ok, pytest_out = run_pytest_in_workspace(
-                ws_dir, timeout_sec=self.policy.command_timeout_sec
-            )
-            reattack_ok, reattack_details = self._replay_reattack_in_workspace(
-                ws_dir, reproduced_checks, app_rel_path=target_rel
-            )
+            try:
+                pytest_ok, pytest_out = run_pytest_in_workspace(
+                    ws_dir, timeout_sec=self.policy.command_timeout_sec
+                )
+                reattack_ok, reattack_details = self._replay_reattack_in_workspace(
+                    ws_dir, reproduced_checks, app_rel_path=target_rel
+                )
+            except subprocess.TimeoutExpired:
+                return self._abort_attempt(
+                    report, "Candidate verification timed out.", DecisionOutcome.INCONCLUSIVE
+                )
 
             feedback_parts: list[str] = []
             if not pytest_ok:

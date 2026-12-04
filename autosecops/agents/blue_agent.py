@@ -50,6 +50,18 @@ Each patch object has exactly three non-empty string fields: "target_file",
 and provide the complete replacement file in each patched_content."""
 
 
+class BlueInputError(ValueError):
+    """The caller's proposal inputs are invalid."""
+
+
+class BlueResponseError(ValueError):
+    """The model returned an invalid proposal."""
+
+
+class BlueProviderError(RuntimeError):
+    """Optional signal for an operational failure in an injected provider."""
+
+
 class LLMClient(Protocol):
     def generate_text(self, system_prompt: str, user_prompt: str) -> str: ...
 
@@ -87,36 +99,36 @@ class BlueAgent:
         self, finding: Finding, attempt: int, error_feedback: str
     ) -> tuple[str, list[EvidenceRecord]]:
         if type(attempt) is not int or attempt < 1:
-            raise ValueError("Attempt must be a positive integer.")
+            raise BlueInputError("Attempt must be a positive integer.")
         if not isinstance(error_feedback, str):
-            raise ValueError("Error feedback must be text.")
+            raise BlueInputError("Error feedback must be text.")
         if not isinstance(finding, Finding):
-            raise ValueError("Finding must be a Finding record.")
+            raise BlueInputError("Finding must be a Finding record.")
         cwe = _cwe_label(finding.cwe)
         if (
             not isinstance(cwe, str) or not cwe.strip()
             or not isinstance(finding.endpoint, str) or not finding.endpoint.strip()
         ):
-            raise ValueError("Finding must specify a valid CWE and endpoint.")
+            raise BlueInputError("Finding must specify a valid CWE and endpoint.")
         if self._allowed_endpoints is not None and finding.endpoint not in self._allowed_endpoints:
-            raise ValueError("The finding endpoint is outside the authorized scope.")
+            raise BlueInputError("The finding endpoint is outside the authorized scope.")
         if finding.reproduced is not True:
-            raise ValueError("The finding must be reproduced.")
+            raise BlueInputError("The finding must be reproduced.")
         if not isinstance(finding.summary, str):
-            raise ValueError("Finding summary must be text.")
+            raise BlueInputError("Finding summary must be text.")
         if not isinstance(finding.evidence, list) or any(
             not isinstance(record, EvidenceRecord) or type(record.reproduced) is not bool
             for record in finding.evidence
         ):
-            raise ValueError("Finding evidence must contain valid EvidenceRecord entries.")
+            raise BlueInputError("Finding evidence must contain valid EvidenceRecord entries.")
         reproduced_evidence = [record for record in finding.evidence if record.reproduced]
         if not reproduced_evidence:
-            raise ValueError("The finding requires matching reproduced evidence.")
+            raise BlueInputError("The finding requires matching reproduced evidence.")
         if any(
             _cwe_label(record.check.cwe) != cwe or record.check.endpoint != finding.endpoint
             for record in reproduced_evidence
         ):
-            raise ValueError("Reproduced evidence must match the finding's CWE and endpoint.")
+            raise BlueInputError("Reproduced evidence must match the finding's CWE and endpoint.")
         return cwe, reproduced_evidence
 
     def _build_system_prompt(self, cwe: str, *, multi_file: bool = False) -> str:
@@ -139,11 +151,11 @@ class BlueAgent:
 
         normalized_target = _normalize_candidate_path(target_file)
         if _normalize_candidate_path(finding.file_path) != normalized_target:
-            raise ValueError("The target and finding paths must resolve to the same file.")
+            raise BlueInputError("The target and finding paths must resolve to the same file.")
         if normalized_target not in self._allowed_targets:
-            raise ValueError("The candidate target is outside the authorized scope.")
+            raise BlueInputError("The candidate target is outside the authorized scope.")
         if not isinstance(source_code, str) or not source_code.strip():
-            raise ValueError("Source code must be non-empty.")
+            raise BlueInputError("Source code must be non-empty.")
 
         context = json.dumps(
             {
@@ -181,22 +193,22 @@ class BlueAgent:
         """Propose an atomic multi-file PatchSet across authorized source files."""
         cwe, reproduced_evidence = self._validate_finding(finding, attempt, error_feedback)
         if not isinstance(sources, Mapping) or not sources:
-            raise ValueError("Sources mapping must be non-empty.")
+            raise BlueInputError("Sources mapping must be non-empty.")
 
         normalized_sources: dict[str, str] = {}
         for path, content in sources.items():
             norm = _normalize_candidate_path(path)
             if norm not in self._allowed_targets:
-                raise ValueError("All source paths must be within the authorized scope.")
+                raise BlueInputError("All source paths must be within the authorized scope.")
             if norm in normalized_sources:
-                raise ValueError(f"Duplicate normalized source path: {norm}")
+                raise BlueInputError(f"Duplicate normalized source path: {norm}")
             if not isinstance(content, str) or not content.strip():
-                raise ValueError(f"Source code for {norm} must be non-empty.")
+                raise BlueInputError(f"Source code for {norm} must be non-empty.")
             normalized_sources[norm] = content
 
         finding_target = _normalize_candidate_path(finding.file_path)
         if finding_target not in normalized_sources:
-            raise ValueError("Sources must include the finding's file_path.")
+            raise BlueInputError("Sources must include the finding's file_path.")
 
         context = json.dumps(
             {
@@ -239,26 +251,26 @@ def _cwe_label(cwe: CWEClass | str) -> str:
 
 def _normalize_candidate_path(file_path: str) -> str:
     if not isinstance(file_path, str) or not file_path.strip():
-        raise ValueError("Candidate paths must be safe relative paths.")
+        raise BlueInputError("Candidate paths must be safe relative paths.")
     try:
         normalized = normalize_rel_path(file_path)
     except ScopeViolationError:
-        raise ValueError("Candidate paths must be safe relative paths.") from None
+        raise BlueInputError("Candidate paths must be safe relative paths.") from None
     if normalized == "." or "\0" in normalized or PureWindowsPath(normalized).drive:
-        raise ValueError("Candidate paths must be safe relative paths.")
+        raise BlueInputError("Candidate paths must be safe relative paths.")
     return normalized
 
 
 def _unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
     fields = dict(pairs)
     if len(fields) != len(pairs):
-        raise ValueError("Model response contains duplicate JSON fields.")
+        raise BlueResponseError("Model response contains duplicate JSON fields.")
     return fields
 
 
 def _parse_response(response: str) -> dict[str, str]:
     if not isinstance(response, str):
-        raise ValueError("Model response must be text.")
+        raise BlueResponseError("Model response must be text.")
     body = response.strip()
     fence = _JSON_FENCE.fullmatch(body)
     if fence:
@@ -266,12 +278,14 @@ def _parse_response(response: str) -> dict[str, str]:
 
     try:
         patch = json.loads(body, object_pairs_hook=_unique_fields)
-    except json.JSONDecodeError:
-        raise ValueError("Model response must be valid JSON.") from None
+    except BlueResponseError:
+        raise
+    except (ValueError, RecursionError):
+        raise BlueResponseError("Model response must be valid JSON.") from None
     if not isinstance(patch, dict) or patch.keys() != _RESPONSE_FIELDS:
-        raise ValueError("Model response must contain exactly rationale and patched_content.")
+        raise BlueResponseError("Model response must contain exactly rationale and patched_content.")
     if any(not isinstance(value, str) or not value.strip() for value in patch.values()):
-        raise ValueError("The rationale and patched_content fields must be non-empty strings.")
+        raise BlueResponseError("The rationale and patched_content fields must be non-empty strings.")
     return patch
 
 
@@ -279,21 +293,23 @@ def _parse_patchset_response(
     response: str, default_target: str, allowed_sources: set[str]
 ) -> tuple[str, list[dict[str, str]]]:
     if not isinstance(response, str):
-        raise ValueError("Model response must be text.")
+        raise BlueResponseError("Model response must be text.")
     body = response.strip()
     fence = _JSON_FENCE.fullmatch(body)
     if fence:
         body = fence.group(1)
     try:
         payload = json.loads(body, object_pairs_hook=_unique_fields)
-    except json.JSONDecodeError:
-        raise ValueError("Model response must be valid JSON.") from None
+    except BlueResponseError:
+        raise
+    except (ValueError, RecursionError):
+        raise BlueResponseError("Model response must be valid JSON.") from None
     if not isinstance(payload, dict):
-        raise ValueError("Model response must be a JSON object.")
+        raise BlueResponseError("Model response must be a JSON object.")
 
     if payload.keys() == _RESPONSE_FIELDS:
         if any(not isinstance(v, str) or not v.strip() for v in payload.values()):
-            raise ValueError("The rationale and patched_content fields must be non-empty strings.")
+            raise BlueResponseError("The rationale and patched_content fields must be non-empty strings.")
         return payload["rationale"], [
             {
                 "target_file": default_target,
@@ -303,24 +319,27 @@ def _parse_patchset_response(
         ]
 
     if payload.keys() != {"rationale", "patches"}:
-        raise ValueError("Multi-file response must contain rationale and patches.")
+        raise BlueResponseError("Multi-file response must contain rationale and patches.")
     top_rationale = payload["rationale"]
     raw_patches = payload["patches"]
     if not isinstance(top_rationale, str) or not top_rationale.strip():
-        raise ValueError("Top-level rationale must be a non-empty string.")
+        raise BlueResponseError("Top-level rationale must be a non-empty string.")
     if not isinstance(raw_patches, list) or not raw_patches:
-        raise ValueError("Patches must be a non-empty list.")
+        raise BlueResponseError("Patches must be a non-empty list.")
 
     parsed: list[dict[str, str]] = []
     seen: set[str] = set()
     for item in raw_patches:
         if not isinstance(item, dict) or item.keys() != {"target_file", "rationale", "patched_content"}:
-            raise ValueError("Each patch entry must contain target_file, rationale, and patched_content.")
+            raise BlueResponseError("Each patch entry must contain target_file, rationale, and patched_content.")
         if any(not isinstance(v, str) or not v.strip() for v in item.values()):
-            raise ValueError("Each patch entry field must be a non-empty string.")
-        norm = _normalize_candidate_path(item["target_file"])
+            raise BlueResponseError("Each patch entry field must be a non-empty string.")
+        try:
+            norm = _normalize_candidate_path(item["target_file"])
+        except BlueInputError:
+            raise BlueResponseError("Patch target must be a safe relative path.") from None
         if norm not in allowed_sources or norm in seen:
-            raise ValueError(f"Invalid or duplicate patch target_file: {norm}")
+            raise BlueResponseError(f"Invalid or duplicate patch target_file: {norm}")
         seen.add(norm)
         parsed.append(
             {
