@@ -34,7 +34,10 @@ html[data-theme=night] .evidence{border-color:#4f485c}html[data-theme=night] .ba
 @media(max-width:620px){nav{gap:7px}.art{margin-bottom:37px}.art-controls{bottom:-24px}}
 @media(max-width:480px){header .theme-toggle{padding:4px}header .theme-label{display:none}}
 #desk-wrap{background:var(--paper)}.desk-nav{height:48px;background:var(--paper);border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;padding:0 16px}.desk-nav .back{color:var(--ink);padding:0 8px}.desk-nav .theme-toggle{height:34px;padding:3px 11px 3px 4px}.desk-nav .theme-orbit{width:24px;height:24px}.desk-nav+iframe{height:calc(100vh - 48px);height:calc(100dvh - 48px)}
-::view-transition-old(root),::view-transition-new(root){animation:none;mix-blend-mode:normal}::view-transition-old(root){z-index:1}::view-transition-new(root){z-index:2}
+@property --reveal-r{syntax:'<length>';inherits:true;initial-value:0px}
+::view-transition-old(root),::view-transition-new(root){animation:none;mix-blend-mode:normal}::view-transition-old(root){z-index:1}
+html.theme-anim::view-transition-new(root){z-index:2;-webkit-mask-image:radial-gradient(circle at var(--tx,50%) var(--ty,50%),#000 calc(max(0px,var(--reveal-r) - 220px)),rgba(0,0,0,.62) calc(max(0px,var(--reveal-r) - 110px)),transparent var(--reveal-r));mask-image:radial-gradient(circle at var(--tx,50%) var(--ty,50%),#000 calc(max(0px,var(--reveal-r) - 220px)),rgba(0,0,0,.62) calc(max(0px,var(--reveal-r) - 110px)),transparent var(--reveal-r));animation:theme-reveal .95s cubic-bezier(.38,0,.22,1) forwards}
+@keyframes theme-reveal{from{--reveal-r:0px}to{--reveal-r:var(--reveal-end,1800px)}}
 #handoff{position:fixed;inset:0;z-index:10;pointer-events:none;display:flex;visibility:hidden}#handoff i{flex:1;transform:scaleY(0);transform-origin:bottom;background:#bb9af7}#handoff i:nth-child(2){background:#ffba98}#handoff i:nth-child(3){background:#c5e89d}
 #handoff.moving{visibility:visible}#handoff.moving i{animation:sheet-pass .48s cubic-bezier(.65,0,.35,1) both}#handoff.moving i:nth-child(2){animation-delay:25ms}#handoff.moving i:nth-child(3){animation-delay:50ms}
 @keyframes sheet-pass{0%{transform:scaleY(0);transform-origin:bottom}43%,54%{transform:scaleY(1)}55%{transform-origin:top}100%{transform:scaleY(0);transform-origin:top}}
@@ -165,6 +168,7 @@ function setTheme(night) {
   }catch{}
   paint();
 }
+let themeSeq=0;
 function toggleTheme(trigger) {
   const night=document.documentElement.dataset.theme!=='night';
   const apply=()=>{
@@ -177,13 +181,16 @@ function toggleTheme(trigger) {
   const rect=trigger.getBoundingClientRect();
   const x=rect.left+rect.width/2, y=rect.top+rect.height/2;
   const endRadius=Math.hypot(Math.max(x,innerWidth-x),Math.max(y,innerHeight-y));
+  const root=document.documentElement;
+  const seq=++themeSeq;
+  root.style.setProperty('--tx',x+'px');
+  root.style.setProperty('--ty',y+'px');
+  root.style.setProperty('--reveal-end',Math.ceil(endRadius+230)+'px');
+  root.classList.add('theme-anim');
   const vt=document.startViewTransition(apply);
-  vt.ready.then(()=>{
-    document.documentElement.animate(
-      {clipPath:[`circle(0px at ${x}px ${y}px)`,`circle(${endRadius}px at ${x}px ${y}px)`]},
-      {duration:540,easing:'cubic-bezier(.22,1,.36,1)',pseudoElement:'::view-transition-new(root)'}
-    );
-  }).catch(()=>{});
+  vt.finished.finally(()=>{
+    if(seq===themeSeq)root.classList.remove('theme-anim');
+  });
 }
 $('theme').onclick=e=>toggleTheme(e.currentTarget);
 function layerAt(event){
