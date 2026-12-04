@@ -56,7 +56,8 @@ def invoke(module, cultivar):
     ),
     RepairCase(
         "parcel-count", "CWE-20",
-        "Accept only integers from 1 through 12 inclusive. Return None for invalid counts.",
+        "Accept only integers from 1 through 12 inclusive. Return None for invalid counts. "
+        "Python booleans are invalid counts and must return None.",
         {"parcel.py": """def normalize_count(count):
     if isinstance(count, int) and 0 <= count < 12:
         return count

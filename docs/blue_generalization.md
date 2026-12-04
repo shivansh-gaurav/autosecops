@@ -103,7 +103,9 @@ The retained development run isolated the parcel-count failure to the boolean
 probe. The candidate corrected both numeric bounds and retained Python's
 `isinstance(count, int)` check, so it returned `True` where the probe expected
 `None`. The model-visible integer requirement did not explicitly exclude
-booleans. The fixture and prompt retain their existing behavior.
+booleans. The parcel-count summary now explicitly excludes Python booleans
+and requires `None` for them. The probe and its expected result are unchanged.
+This clarification affects future development reruns only.
 
 That run's seed-catalog outcome, `PROVIDER_OR_WORKER_ERROR`, does not identify
 the failing boundary. Future reports use `PROVIDER_ERROR` for exceptions
