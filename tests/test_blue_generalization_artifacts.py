@@ -180,3 +180,106 @@ def test_live_worker_reports_failure_at_its_boundary(
     assert json.loads(output)["outcome"] == outcome
     assert marker.exists() is called
     assert "private" not in output and "fictional-key" not in output
+
+
+@pytest.mark.parametrize(
+    ("kind", "stage", "expected_class", "expected_code"),
+    [
+        ("sdk", "invocation", "APIError", 429),
+        ("http", "invocation", "HTTPStatusError", 401),
+        ("timeout", "invocation", "ReadTimeout", None),
+        ("transport", "invocation", "ConnectError", None),
+        ("configuration", "setup", "ValueError", None),
+        ("unsafe-name", "invocation", "Exception", None),
+        ("api-status", "invocation", "RuntimeError", "RESOURCE_EXHAUSTED"),
+    ],
+)
+def test_provider_error_diagnostic_retention(
+    kind, stage, expected_class, expected_code, tmp_path, monkeypatch, capsys,
+):
+    import httpx
+    from google.genai.errors import APIError
+
+    secret = "syntheticPrivateKey"
+    request = httpx.Request(
+        "GET", "https://fixture.invalid", headers={"Authorization": f"Bearer {secret}"},
+    )
+    response = httpx.Response(401, request=request, text=f"response body {secret}")
+    unsafe = type(secret, (RuntimeError,), {})("raw diagnostic")
+    unsafe.code = secret
+    api_status = RuntimeError(f"raw diagnostic {secret}")
+    api_status.status = "RESOURCE_EXHAUSTED"
+    error = {
+        "sdk": APIError(429, {"error": {"message": f"raw diagnostic {secret}"}}),
+        "http": httpx.HTTPStatusError("raw diagnostic", request=request, response=response),
+        "timeout": httpx.ReadTimeout(f"raw diagnostic {secret}", request=request),
+        "transport": httpx.ConnectError(f"raw diagnostic {secret}", request=request),
+        "configuration": ValueError(f"raw diagnostic {secret}"),
+        "unsafe-name": unsafe,
+        "api-status": api_status,
+    }[kind]
+
+    def setup(self, **kwargs):
+        if stage == "setup":
+            raise error
+
+    def respond(self, *_):
+        raise error
+
+    actual_run = subprocess.run
+
+    def run(args, **kwargs):
+        if args[0] == "git":
+            return actual_run(args, **kwargs)
+        evaluation._live_worker(*args[-4:])
+        return CompletedProcess(args, 0, capsys.readouterr().out, "")
+
+    monkeypatch.setenv("GEMINI_API_KEY", secret)
+    monkeypatch.setattr(GeminiClient, "__init__", setup)
+    monkeypatch.setattr(GeminiClient, "generate_text", respond)
+    monkeypatch.setattr(evaluation.subprocess, "run", run)
+    monkeypatch.setattr(evaluation.shutil, "which", lambda _: "docker")
+    monkeypatch.setattr(evaluation, "_docker_image", lambda _: "sha256:fixture")
+    monkeypatch.setattr(evaluation, "_behavior", lambda *_: {
+        "checks": {"fixture": False}, "failed_regression_controls": [],
+    })
+
+    report = evaluation.evaluate(
+        live=True, model="fixture", case_name="seed-catalog", output_dir=tmp_path,
+    )
+
+    [case] = report["cases"]
+    assert case["proposal"]["outcome"] == "PROVIDER_ERROR"
+    assert case["provider_calls"] == int(stage == "invocation") == report["provider_calls"]
+    run = Path(report["artifact_directory"])
+    archived = json.loads((run / "seed-catalog.json").read_text())
+    diagnostic = archived["proposal"]["provider_error"]
+    expected = {"exception_class": expected_class, "stage": stage}
+    if expected_code is not None:
+        expected["status_code"] = expected_code
+    assert diagnostic.pop("elapsed_seconds") >= 0
+    assert diagnostic == expected
+    assert json.loads((run / "run.json").read_text())["case_ids"] == ["seed-catalog"]
+    assert not (run / "parcel-count.json").exists()
+    for artifact in run.iterdir():
+        text = artifact.read_text()
+        assert secret not in text
+        assert "raw diagnostic" not in text and "response body" not in text
+        assert "Authorization" not in text
+
+
+def test_provider_worker_deadline_retains_only_safe_diagnostic(tmp_path, monkeypatch):
+    def timeout(args, **kwargs):
+        assert kwargs["timeout"] == evaluation._PROVIDER_TIMEOUT == 45
+        Path(args[-2]).touch()
+        raise TimeoutExpired(args, kwargs["timeout"], output="private output", stderr="private errors")
+
+    monkeypatch.setattr(evaluation.subprocess, "run", timeout)
+    result = evaluation._live_proposal(CASES[0], "fixture", tmp_path)
+
+    assert result["outcome"] == "PROVIDER_TIMEOUT"
+    assert result["provider_calls"] == 1
+    diagnostic = result["provider_error"]
+    assert diagnostic.pop("elapsed_seconds") >= 0
+    assert diagnostic == {"exception_class": "TimeoutExpired", "stage": "worker_deadline"}
+    assert "private" not in json.dumps(result)

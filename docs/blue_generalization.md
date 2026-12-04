@@ -112,3 +112,25 @@ the failing boundary. Future reports use `PROVIDER_ERROR` for exceptions
 inside provider setup or invocation, `INVALID_RESPONSE` for Blue's normal
 parser rejection, and `WORKER_ERROR` for other worker failures. Invocation
 counts and deadlines are unchanged, and diagnostic messages remain excluded.
+
+## Diagnose seed-catalog only
+
+Provider failures now record a sanitized exception class, an HTTP or recognized
+API status code when available, the failure stage, and elapsed seconds.
+The stages distinguish provider setup, invocation, and the outer worker
+deadline. Messages, authentication headers, response bodies, environment
+variables, and credentials are excluded. Status codes can narrow a failure
+category, but a missing code or a generic class may leave the cause unknown.
+
+With the credential already exported securely and a model ID selected,
+run one bounded development rerun from the evaluation checkout:
+
+```sh
+evidence_dir="$(mktemp -d /tmp/autosecops-development-evidence.XXXXXXXX)"
+PYTHONDONTWRITEBYTECODE=1 python -m autosecops.evaluation.blue_generalization \
+  --live --case seed-catalog --model YOUR_MODEL_ID --output-dir "$evidence_dir"
+```
+
+Only seed-catalog runs when selected. Omitting `--case` preserves suite
+selection. A selected case keeps the existing one-call limit and 45-second
+provider worker deadline.
