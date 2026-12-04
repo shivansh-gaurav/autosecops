@@ -11,6 +11,10 @@ class CWEClass(str, Enum):
     SQLI = "CWE-89"
     CMDI = "CWE-78"
     PATH_TRAVERSAL = "CWE-22"
+    SSRF = "CWE-918"
+    IDOR = "CWE-639"
+    BROKEN_ACCESS_CONTROL = "CWE-284"
+    DEPENDENCY_CVE = "CWE-1104"
 
 
 class WorkflowStage(str, Enum):
@@ -90,6 +94,14 @@ class CandidatePatch(BaseModel):
     attempt_number: int = 1
 
 
+class PatchSet(BaseModel):
+    """Atomic multi-file code repair proposed by the Blue Agent."""
+
+    patches: list[CandidatePatch] = Field(..., min_length=1)
+    rationale: str = ""
+    attempt_number: int = 1
+
+
 class VerificationResult(BaseModel):
     """Independent verification outcome in a disposable workspace."""
 
@@ -106,11 +118,12 @@ class RunReport(BaseModel):
     """Complete auditable record of an AutoSecOps run."""
 
     run_id: str
-    target_cwe: CWEClass
+    target_cwe: CWEClass | str
     stage: WorkflowStage = WorkflowStage.START
     decision: Optional[DecisionOutcome] = None
     finding: Optional[Finding] = None
     patch: Optional[CandidatePatch] = None
+    patches: list[CandidatePatch] = Field(default_factory=list)
     verification: Optional[VerificationResult] = None
     attempts: int = 0
     human_approved: Optional[bool] = None

@@ -1,10 +1,11 @@
 """Safety guardrails: scope allowlists, AST syntax checks, and diff bounds."""
 
 import ast
+from collections.abc import Mapping
 import difflib
 from pathlib import PurePosixPath
 
-from autosecops.models import ScopePolicy
+from autosecops.models import CandidatePatch, ScopePolicy
 
 
 class ScopeViolationError(Exception):
@@ -75,3 +76,37 @@ def validate_and_diff_patch(
         )
 
     return "".join(diff_lines)
+
+
+def validate_and_diff_patch_set(
+    patches: list[CandidatePatch],
+    originals: Mapping[str, str],
+    policy: ScopePolicy,
+) -> list[str]:
+    """Validate an atomic multi-file patchset and enforce aggregate diff bounds."""
+    if not patches:
+        raise PatchValidationError("PatchSet must contain at least one patch.")
+    seen_targets: set[str] = set()
+    diffs: list[str] = []
+    total_changed = 0
+    for patch in patches:
+        norm = normalize_rel_path(patch.target_file)
+        if norm in seen_targets:
+            raise PatchValidationError(f"Duplicate target file in PatchSet: {norm}")
+        seen_targets.add(norm)
+        if norm not in originals:
+            raise ScopeViolationError(f"Missing original content for target file: {norm}")
+        diff = validate_and_diff_patch(norm, originals[norm], patch.patched_content, policy)
+        diffs.append(diff)
+        total_changed += sum(
+            1
+            for line in diff.splitlines()
+            if (line.startswith("+") or line.startswith("-"))
+            and not line.startswith("+++")
+            and not line.startswith("---")
+        )
+    if total_changed > policy.max_diff_lines:
+        raise PatchValidationError(
+            f"PatchSet exceeds max diff size ({total_changed} > {policy.max_diff_lines} lines)."
+        )
+    return diffs

@@ -114,6 +114,35 @@ def _evaluate_general(
     return False, f"HTTP {status_code}: no automated vulnerability indicator matched."
 
 
+def _evaluate_ssrf(status_code: int, body: str, check: PoCCheck) -> tuple[bool, str]:
+    if status_code >= 400:
+        return False, f"SSRF probe blocked/rejected with HTTP {status_code}."
+    probe_text = " ".join(
+        [str(v) for v in check.params.values()]
+        + ([json.dumps(check.json_body)] if check.json_body else [])
+    ).lower()
+    ssrf_targets = ("169.254.169.254", "127.0.0.1", "localhost", "0.0.0.0", "[::1]", "file://")
+    body_lower = body.lower()
+    if any(t in probe_text for t in ssrf_targets) and status_code == 200:
+        if any(block in body_lower for block in ("blocked", "not allowed", "forbidden", "invalid url")):
+            return False, "Response indicates SSRF target was blocked."
+        return True, "Internal/loopback SSRF probe returned HTTP 200 without blocking."
+    return False, "No SSRF indicator observed."
+
+
+def _evaluate_access_control(status_code: int, body: str, check: PoCCheck) -> tuple[bool, str]:
+    if status_code >= 400:
+        return False, f"Access denied or rejected with HTTP {status_code}."
+    body_lower = body.lower().strip()
+    if not body_lower:
+        return False, "Empty response body."
+    if any(deny in body_lower for deny in ("unauthorized", "forbidden", "access denied")):
+        return False, "Response body indicates access denial."
+    if status_code == 200:
+        return True, "Protected or cross-user resource returned HTTP 200 without access control."
+    return False, f"Unexpected status {status_code} for access control check."
+
+
 def run_poc_check(
     app: FastAPI, check: PoCCheck, policy: ScopePolicy
 ) -> EvidenceRecord:
@@ -142,6 +171,10 @@ def run_poc_check(
         reproduced, notes = _evaluate_cmdi(resp.status_code, body, check)
     elif cwe_str == CWEClass.PATH_TRAVERSAL.value:
         reproduced, notes = _evaluate_path_traversal(resp.status_code, body, check)
+    elif cwe_str == CWEClass.SSRF.value:
+        reproduced, notes = _evaluate_ssrf(resp.status_code, body, check)
+    elif cwe_str in (CWEClass.IDOR.value, CWEClass.BROKEN_ACCESS_CONTROL.value):
+        reproduced, notes = _evaluate_access_control(resp.status_code, body, check)
     else:
         reproduced, notes = _evaluate_general(
             resp.status_code, body, {k.lower(): v for k, v in resp.headers.items()}, check

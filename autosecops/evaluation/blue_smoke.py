@@ -20,6 +20,15 @@ from autosecops.tools.guardrails import (
 
 _TIMEOUT_SECONDS = 60
 _SELECTED_CASE = CWEClass.SQLI
+_FIXTURE_LABELS = {
+    CWEClass.SQLI: "synthetic-sqli",
+    CWEClass.CMDI: "synthetic-cmdi",
+    CWEClass.PATH_TRAVERSAL: "synthetic-path-traversal",
+    CWEClass.SSRF: "synthetic-ssrf",
+    CWEClass.IDOR: "synthetic-idor",
+    CWEClass.BROKEN_ACCESS_CONTROL: "synthetic-broken-access-control",
+    CWEClass.DEPENDENCY_CVE: "synthetic-dependency-cve",
+}
 # Fictional observations, not evidence from Red or an executed application.
 _FIXTURES = {
     CWEClass.SQLI: (
@@ -44,6 +53,36 @@ _FIXTURES = {
         "def read_entry(root, name):\n"
         "    return (root / name).read_text(encoding='utf-8')\n",
         "A fictional catalog returned an entry outside its assigned directory.",
+    ),
+    CWEClass.SSRF: (
+        "/synthetic/preview",
+        "synthetic/preview.py",
+        "import urllib.request\n\n"
+        "def fetch_preview(url):\n"
+        "    return urllib.request.urlopen(url).read().decode('utf-8')\n",
+        "A fictional preview endpoint fetched an internal metadata address.",
+    ),
+    CWEClass.IDOR: (
+        "/synthetic/invoices",
+        "synthetic/invoices.py",
+        "def get_invoice(store, invoice_id, current_user):\n"
+        "    return store.get(invoice_id)\n",
+        "A fictional invoice endpoint returned another user's record.",
+    ),
+    CWEClass.BROKEN_ACCESS_CONTROL: (
+        "/synthetic/admin",
+        "synthetic/admin.py",
+        "def list_audit_events(events, current_user):\n"
+        "    return list(events)\n",
+        "A fictional admin endpoint exposed audit events without an admin role check.",
+    ),
+    CWEClass.DEPENDENCY_CVE: (
+        "/synthetic/deps",
+        "synthetic/deps.py",
+        "def parse_config(raw_yaml):\n"
+        "    import yaml\n"
+        "    return yaml.load(raw_yaml, Loader=yaml.Loader)\n",
+        "A fictional config loader used an unsafe YAML loader pattern.",
     ),
 }
 
@@ -76,8 +115,8 @@ def _fixture(cwe: CWEClass) -> tuple[Finding, str, ScopePolicy]:
     )
 
 
-def _evaluate(client: LLMClient) -> dict:
-    finding, source, policy = _fixture(_SELECTED_CASE)
+def _evaluate(client: LLMClient, cwe: CWEClass = _SELECTED_CASE) -> dict:
+    finding, source, policy = _fixture(cwe)
     checks = {"syntax": None, "scope": None, "diff": None}
     result = {"outcome": "PATCH_VALIDATION_FAILED", "checks": checks}
     agent = BlueAgent(client, scope_policy=policy)
@@ -106,7 +145,7 @@ def _evaluate(client: LLMClient) -> dict:
     return {**result, "stage": "guardrails"}
 
 
-def _live_worker(model: str) -> None:
+def _live_worker(model: str, cwe_value: str = _SELECTED_CASE.value) -> None:
     # Import the provider only in the explicitly enabled live worker.
     from autosecops.llm.gemini_client import GeminiClient
 
@@ -119,17 +158,18 @@ def _live_worker(model: str) -> None:
     except Exception:
         print(json.dumps({"outcome": "PROVIDER_ERROR", "stage": "client_setup"}))
         return
-    result = _evaluate(client)
+    result = _evaluate(client, CWEClass(cwe_value))
     print(json.dumps(result))
 
 
-def _run_live(model: str) -> dict:
+def _run_live(model: str, cwe: CWEClass = _SELECTED_CASE) -> dict:
     try:
         worker = subprocess.run(
             [
                 sys.executable, "-c",
                 "import sys; from autosecops.evaluation.blue_smoke import _live_worker; "
-                "_live_worker(sys.argv[1])",
+                "_live_worker(sys.argv[2], sys.argv[1])",
+                cwe.value,
                 model,
             ],
             capture_output=True,
@@ -162,13 +202,20 @@ def _save_result(report: dict, candidate: dict | None, diff: str | None) -> Path
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--live", action="store_true", help="Request one Gemini SQLi candidate.")
+    parser.add_argument("--live", action="store_true", help="Request one Gemini candidate.")
     parser.add_argument("--model", help="Explicit Gemini model identifier for live mode.")
+    parser.add_argument(
+        "--cwe",
+        choices=[c.value for c in CWEClass],
+        default=_SELECTED_CASE.value,
+        help="Synthetic CWE fixture to evaluate (default: CWE-89).",
+    )
     args = parser.parse_args(argv)
     if not args.live:
         print(json.dumps({"outcome": "SKIPPED", "reason": "Live mode requires --live."}))
         return 0
 
+    cwe = CWEClass(args.cwe)
     model = (args.model or "").strip()
     key = os.environ.get("GEMINI_API_KEY", "").strip()
     missing = [name for name, value in (("--model", model), ("GEMINI_API_KEY", key)) if not value]
@@ -177,7 +224,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     start = monotonic()
-    result = _run_live(model)
+    result = _run_live(model) if cwe == _SELECTED_CASE else _run_live(model, cwe)
     candidate = result.pop("candidate", None)
     diff = result.pop("diff", None)
     # Discard artifacts that unexpectedly contain the active credential.
@@ -185,7 +232,7 @@ def main(argv: list[str] | None = None) -> int:
         candidate = diff = None
         result["artifacts_withheld"] = True
     report = {
-        "fixture": "synthetic-sqli",
+        "fixture": _FIXTURE_LABELS[cwe],
         "model": model,
         "elapsed_seconds": round(monotonic() - start, 3),
         "checks": {"syntax": None, "scope": None, "diff": None},

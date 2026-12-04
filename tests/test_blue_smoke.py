@@ -164,3 +164,44 @@ def test_timeout_is_reported_without_retry(monkeypatch, capsys, tmp_path):
     assert "fake-token" not in command
     assert "secret provider diagnostics" not in stdout
     assert not (Path(report["output_directory"]) / "candidate.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("cwe", "expected_fixture", "expected_file", "patched_source"),
+    [
+        (
+            CWEClass.CMDI,
+            "synthetic-cmdi",
+            "synthetic/labels.py",
+            "def display(label):\n    return f'echo {label}'\n",
+        ),
+        (
+            CWEClass.PATH_TRAVERSAL,
+            "synthetic-path-traversal",
+            "synthetic/catalog.py",
+            "def read_entry(root, name):\n    target = (root / name).resolve()\n    target.relative_to(root.resolve())\n    return target.read_text(encoding='utf-8')\n",
+        ),
+    ],
+)
+def test_smoke_supports_all_synthetic_cwes(
+    monkeypatch, capsys, tmp_path, cwe, expected_fixture, expected_file, patched_source
+):
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-token")
+    monkeypatch.setattr(blue_smoke.tempfile, "gettempdir", lambda: str(tmp_path))
+    llm = RecordingLLM(_response(patched_source))
+
+    def run_fake(model, selected_cwe):
+        assert model == "fixture-model"
+        return blue_smoke._evaluate(llm, selected_cwe)
+
+    monkeypatch.setattr(blue_smoke, "_run_live", run_fake)
+
+    assert blue_smoke.main(["--live", "--model", "fixture-model", "--cwe", cwe.value]) == 0
+    [(_, prompt)] = llm.calls
+    assert json.loads(prompt)["finding"]["cwe"] == cwe.value
+    report = json.loads(capsys.readouterr().out)
+    assert report["fixture"] == expected_fixture
+    assert report["outcome"] == "CANDIDATE_VALIDATED"
+    output = Path(report["output_directory"])
+    candidate = json.loads((output / "candidate.json").read_text())
+    assert candidate["target_file"] == expected_file

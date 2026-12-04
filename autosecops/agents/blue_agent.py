@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from pathlib import PureWindowsPath
 from typing import Protocol
 
-from autosecops.models import CandidatePatch, CWEClass, Finding, ScopePolicy
+from autosecops.models import CandidatePatch, CWEClass, Finding, PatchSet, ScopePolicy
 from autosecops.tools.guardrails import ScopeViolationError, normalize_rel_path
 
 
@@ -16,6 +16,21 @@ _DEFAULT_GUIDANCE = {
     CWEClass.PATH_TRAVERSAL.value: (
         "Resolve paths and enforce containment within the intended directory, "
         "preserving valid file reads."
+    ),
+    CWEClass.SSRF.value: (
+        "Validate outbound URLs against an explicit host/scheme allowlist and block "
+        "loopback, link-local, and private IP ranges before making requests."
+    ),
+    CWEClass.IDOR.value: (
+        "Enforce authenticated user identity and resource ownership checks before "
+        "returning or modifying user-scoped records."
+    ),
+    CWEClass.BROKEN_ACCESS_CONTROL.value: (
+        "Enforce explicit authentication and authorization role checks on protected endpoints."
+    ),
+    CWEClass.DEPENDENCY_CVE.value: (
+        "Upgrade only the vulnerable dependency constraint to the minimum patched version "
+        "while preserving compatibility."
     ),
 }
 _JSON_FENCE = re.compile(r"```json[ \t]*\r?\n(.*?)\r?\n```", re.DOTALL)
@@ -63,14 +78,7 @@ class BlueAgent:
         ):
             raise ValueError("Repair guidance values must be non-empty strings.")
 
-    def propose_patch(
-        self,
-        finding: Finding,
-        source_code: str,
-        target_file: str,
-        attempt: int = 1,
-        error_feedback: str = "",
-    ) -> CandidatePatch:
+    def _validate_finding(self, finding: Finding, attempt: int) -> tuple[str, list]:
         cwe = _cwe_label(finding.cwe)
         if not cwe.strip() or not finding.endpoint.strip():
             raise ValueError("Finding must specify a valid CWE and endpoint.")
@@ -86,6 +94,32 @@ class BlueAgent:
             for record in reproduced_evidence
         ):
             raise ValueError("Reproduced evidence must match the finding's CWE and endpoint.")
+        if type(attempt) is not int or attempt < 1:
+            raise ValueError("Attempt must be a positive integer.")
+        return cwe, reproduced_evidence
+
+    def _build_system_prompt(self, cwe: str, *, multi_file: bool = False) -> str:
+        system_prompt = _SYSTEM_PROMPT
+        if multi_file:
+            system_prompt += (
+                "\n\nFor multi-file repairs, return only a JSON object with "
+                '"rationale" (string) and "patches" (non-empty list of objects, each with '
+                '"target_file", "rationale", and "patched_content").'
+            )
+        guidance = self._repair_guidance.get(cwe)
+        if guidance:
+            system_prompt += f"\n\nRepair guidance for {cwe}:\n{guidance}"
+        return system_prompt
+
+    def propose_patch(
+        self,
+        finding: Finding,
+        source_code: str,
+        target_file: str,
+        attempt: int = 1,
+        error_feedback: str = "",
+    ) -> CandidatePatch:
+        cwe, reproduced_evidence = self._validate_finding(finding, attempt)
 
         normalized_target = _normalize_candidate_path(target_file)
         if _normalize_candidate_path(finding.file_path) != normalized_target:
@@ -94,8 +128,6 @@ class BlueAgent:
             raise ValueError("The candidate target is outside the authorized scope.")
         if not source_code.strip():
             raise ValueError("Source code must be non-empty.")
-        if type(attempt) is not int or attempt < 1:
-            raise ValueError("Attempt must be a positive integer.")
 
         context = json.dumps(
             {
@@ -114,11 +146,7 @@ class BlueAgent:
                 "error_feedback": error_feedback,
             }
         )
-        system_prompt = _SYSTEM_PROMPT
-        guidance = self._repair_guidance.get(cwe)
-        if guidance:
-            system_prompt += f"\n\nRepair guidance for {cwe}:\n{guidance}"
-        response = self._llm_client.generate_text(system_prompt, context)
+        response = self._llm_client.generate_text(self._build_system_prompt(cwe), context)
         patch = _parse_response(response)
         return CandidatePatch(
             target_file=target_file,
@@ -126,6 +154,65 @@ class BlueAgent:
             rationale=patch["rationale"],
             patched_content=patch["patched_content"],
         )
+
+    def propose_patches(
+        self,
+        finding: Finding,
+        sources: Mapping[str, str],
+        attempt: int = 1,
+        error_feedback: str = "",
+    ) -> PatchSet:
+        """Propose an atomic multi-file PatchSet across authorized source files."""
+        cwe, reproduced_evidence = self._validate_finding(finding, attempt)
+        if not sources:
+            raise ValueError("Sources mapping must be non-empty.")
+
+        normalized_sources: dict[str, str] = {}
+        for path, content in sources.items():
+            norm = _normalize_candidate_path(path)
+            if norm not in self._allowed_targets:
+                raise ValueError("All source paths must be within the authorized scope.")
+            if not isinstance(content, str) or not content.strip():
+                raise ValueError(f"Source code for {norm} must be non-empty.")
+            normalized_sources[norm] = content
+
+        finding_target = _normalize_candidate_path(finding.file_path)
+        if finding_target not in normalized_sources:
+            raise ValueError("Sources must include the finding's file_path.")
+
+        context = json.dumps(
+            {
+                "finding": {
+                    "cwe": cwe,
+                    "endpoint": finding.endpoint,
+                    "summary": finding.summary,
+                },
+                "primary_file": finding_target,
+                "sources": normalized_sources,
+                "evidence": [
+                    record.model_dump(mode="json", exclude={"check": {"headers"}})
+                    for record in reproduced_evidence
+                ],
+                "attempt": attempt,
+                "error_feedback": error_feedback,
+            }
+        )
+        response = self._llm_client.generate_text(
+            self._build_system_prompt(cwe, multi_file=True), context
+        )
+        rationale, items = _parse_patchset_response(
+            response, finding_target, set(normalized_sources)
+        )
+        patches = [
+            CandidatePatch(
+                target_file=item["target_file"],
+                patched_content=item["patched_content"],
+                rationale=item["rationale"],
+                attempt_number=attempt,
+            )
+            for item in items
+        ]
+        return PatchSet(patches=patches, rationale=rationale, attempt_number=attempt)
 
 
 def _cwe_label(cwe: CWEClass | str) -> str:
@@ -166,3 +253,60 @@ def _parse_response(response: str) -> dict[str, str]:
     if any(not isinstance(value, str) or not value.strip() for value in patch.values()):
         raise ValueError("The rationale and patched_content fields must be non-empty strings.")
     return patch
+
+
+def _parse_patchset_response(
+    response: str, default_target: str, allowed_sources: set[str]
+) -> tuple[str, list[dict[str, str]]]:
+    if not isinstance(response, str):
+        raise ValueError("Model response must be text.")
+    body = response.strip()
+    fence = _JSON_FENCE.fullmatch(body)
+    if fence:
+        body = fence.group(1)
+    try:
+        payload = json.loads(body, object_pairs_hook=_unique_fields)
+    except json.JSONDecodeError:
+        raise ValueError("Model response must be valid JSON.") from None
+    if not isinstance(payload, dict):
+        raise ValueError("Model response must be a JSON object.")
+
+    if payload.keys() == _RESPONSE_FIELDS:
+        if any(not isinstance(v, str) or not v.strip() for v in payload.values()):
+            raise ValueError("The rationale and patched_content fields must be non-empty strings.")
+        return payload["rationale"], [
+            {
+                "target_file": default_target,
+                "rationale": payload["rationale"],
+                "patched_content": payload["patched_content"],
+            }
+        ]
+
+    if payload.keys() != {"rationale", "patches"}:
+        raise ValueError("Multi-file response must contain rationale and patches.")
+    top_rationale = payload["rationale"]
+    raw_patches = payload["patches"]
+    if not isinstance(top_rationale, str) or not top_rationale.strip():
+        raise ValueError("Top-level rationale must be a non-empty string.")
+    if not isinstance(raw_patches, list) or not raw_patches:
+        raise ValueError("Patches must be a non-empty list.")
+
+    parsed: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for item in raw_patches:
+        if not isinstance(item, dict) or item.keys() != {"target_file", "rationale", "patched_content"}:
+            raise ValueError("Each patch entry must contain target_file, rationale, and patched_content.")
+        if any(not isinstance(v, str) or not v.strip() for v in item.values()):
+            raise ValueError("Each patch entry field must be a non-empty string.")
+        norm = _normalize_candidate_path(item["target_file"])
+        if norm not in allowed_sources or norm in seen:
+            raise ValueError(f"Invalid or duplicate patch target_file: {norm}")
+        seen.add(norm)
+        parsed.append(
+            {
+                "target_file": norm,
+                "rationale": item["rationale"],
+                "patched_content": item["patched_content"],
+            }
+        )
+    return top_rationale, parsed

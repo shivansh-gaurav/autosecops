@@ -1,6 +1,6 @@
 # Blue Agent smoke evaluation
 
-The smoke evaluator can request one real Gemini candidate for a fictional SQL injection finding. It includes synthetic fixtures for command injection and path traversal, but live mode selects only the SQL injection case. All source and observations are fictional. No Red run or benchmark request produced them.
+The smoke evaluator can request one real Gemini candidate for a fictional finding across `CWE-89` (default), `CWE-78`, or `CWE-22`. All source and observations are fictional. No Red run or benchmark request produced them.
 
 Run from the repository root with the project interpreter. The default makes zero provider requests.
 
@@ -8,10 +8,10 @@ Run from the repository root with the project interpreter. The default makes zer
 PYTHONDONTWRITEBYTECODE=1 python -m autosecops.evaluation.blue_smoke
 ```
 
-For a live attempt, first set `GEMINI_API_KEY` through your local environment or secret manager. Set `GEMINI_MODEL` to a model identifier available to that credential and pass it explicitly with `--model`.
+For a live attempt, first set `GEMINI_API_KEY` through your local environment or secret manager. Set `GEMINI_MODEL` to a model identifier available to that credential and pass it explicitly with `--model` (optionally `--cwe CWE-78` or `--cwe CWE-22`).
 
 ```sh
-PYTHONDONTWRITEBYTECODE=1 python -m autosecops.evaluation.blue_smoke --live --model "$GEMINI_MODEL"
+PYTHONDONTWRITEBYTECODE=1 python -m autosecops.evaluation.blue_smoke --live --model "$GEMINI_MODEL" --cwe CWE-89
 ```
 
 The worker makes one Blue invocation with no application-level retries and has a 60-second overall timeout. Missing configuration reports `BLOCKED_CONFIG`. Provider failures report `PROVIDER_ERROR`. A worker exceeding the deadline reports `TIMEOUT`.

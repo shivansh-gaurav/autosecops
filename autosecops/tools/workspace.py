@@ -73,12 +73,14 @@ def export_with_backup(
     target_rel_path: str,
     patched_content: str,
     backup_dir: Path,
+    *,
+    preserve_tree: bool = False,
 ) -> Path:
     """Back up the original file and write the approved patch to project_root."""
     norm = normalize_rel_path(target_rel_path)
     src = project_root / norm
-    backup_dir.mkdir(parents=True, exist_ok=True)
-    backup_path = backup_dir / Path(norm).name
+    backup_path = (backup_dir / norm) if preserve_tree else (backup_dir / Path(norm).name)
+    backup_path.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(src, backup_path)
     src.write_text(patched_content, encoding="utf-8")
     return backup_path

@@ -63,7 +63,14 @@ python -m autosecops.cli run --target-dir /path/to/fastapi-repo --cwe CWE-78
 python -m autosecops.cli rollback --run-id <run_id>
 ```
 
-### 3. 3-CWE Evaluation
+### 3. Evaluation Suites
+- **Full E2E Pipeline (Red + Blue + Orchestrator across 3 CWEs):**
 ```bash
-python -m autosecops.eval
+python -m autosecops.eval --mock   # offline mock check
+python -m autosecops.eval          # live Gemini 3-CWE benchmark
+```
+- **Isolated Blue Agent Smoke & Behavior Checks** (see [docs/blue_smoke.md](docs/blue_smoke.md) and [docs/blue_behavior.md](docs/blue_behavior.md)):
+```bash
+PYTHONDONTWRITEBYTECODE=1 python -m autosecops.evaluation.blue_smoke --live --model "$GEMINI_MODEL" --cwe CWE-89
+PYTHONDONTWRITEBYTECODE=1 python -m autosecops.evaluation.blue_behavior /path/to/smoke-output
 ```

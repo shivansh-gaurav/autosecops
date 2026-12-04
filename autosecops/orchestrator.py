@@ -24,6 +24,7 @@ from autosecops.tools.guardrails import (
     ScopeViolationError,
     normalize_rel_path,
     validate_and_diff_patch,
+    validate_and_diff_patch_set,
 )
 from autosecops.tools.workspace import (
     apply_patch_in_workspace,
@@ -48,12 +49,15 @@ class Orchestrator:
         blue_agent: BlueAgent,
         policy: ScopePolicy | None = None,
         runs_dir: Path | None = None,
+        *,
+        multi_file: bool = False,
     ) -> None:
         self.project_root = project_root.resolve()
         self.red_agent = red_agent
         self.blue_agent = blue_agent
         self.policy = policy or ScopePolicy()
         self.runs_dir = (runs_dir or (self.project_root / "runs")).resolve()
+        self.multi_file = multi_file
 
     def _run_dir(self, run_id: str) -> Path:
         path = self.runs_dir / run_id
@@ -165,7 +169,7 @@ class Orchestrator:
             if isinstance(finding.cwe, CWEClass)
             else CWEClass(str(finding.cwe))
             if str(finding.cwe) in {c.value for c in CWEClass}
-            else CWEClass.SQLI
+            else str(finding.cwe)
         )
         report = RunReport(run_id=run_id, target_cwe=cwe_enum, finding=finding)
         self._log(report, f"START patch & verify for {finding.cwe} @ {finding.endpoint}")
@@ -176,6 +180,49 @@ class Orchestrator:
             self._save_report(report)
             return report
         return self._patch_and_verify(report, finding)
+
+    def _propose_and_validate(
+        self,
+        finding: Finding,
+        target_rel: str,
+        original_content: str,
+        attempt: int,
+        error_feedback: str,
+    ) -> tuple[list, list[str]]:
+        if self.multi_file and hasattr(self.blue_agent, "propose_patches"):
+            originals: dict[str, str] = {}
+            for rel in self.policy.allowed_editable_files:
+                norm = normalize_rel_path(rel)
+                path = self.project_root / norm
+                if path.is_file():
+                    originals[norm] = path.read_text(encoding="utf-8")
+            originals.setdefault(target_rel, original_content)
+            patch_set = self.blue_agent.propose_patches(
+                finding=finding,
+                sources=originals,
+                attempt=attempt,
+                error_feedback=error_feedback,
+            )
+            diffs = validate_and_diff_patch_set(patch_set.patches, originals, self.policy)
+            for patch, diff in zip(patch_set.patches, diffs):
+                patch.unified_diff = diff
+            return patch_set.patches, diffs
+
+        candidate = self.blue_agent.propose_patch(
+            finding=finding,
+            source_code=original_content,
+            target_file=target_rel,
+            attempt=attempt,
+            error_feedback=error_feedback,
+        )
+        diff = validate_and_diff_patch(
+            candidate.target_file,
+            original_content,
+            candidate.patched_content,
+            self.policy,
+        )
+        candidate.unified_diff = diff
+        return [candidate], [diff]
 
     def _patch_and_verify(self, report: RunReport, finding: Finding) -> RunReport:
         reproduced_checks = [ev.check for ev in finding.evidence if ev.reproduced]
@@ -189,25 +236,13 @@ class Orchestrator:
             report.stage = WorkflowStage.PATCH
             self._log(report, f"PATCH attempt {attempt}/{self.policy.max_retries}")
 
-            candidate = self.blue_agent.propose_patch(
-                finding=finding,
-                source_code=original_content,
-                target_file=target_rel,
-                attempt=attempt,
-                error_feedback=error_feedback,
-            )
-
             try:
-                diff = validate_and_diff_patch(
-                    candidate.target_file,
-                    original_content,
-                    candidate.patched_content,
-                    self.policy,
+                patches, _ = self._propose_and_validate(
+                    finding, target_rel, original_content, attempt, error_feedback
                 )
-                candidate.unified_diff = diff
-                report.patch = candidate
+                report.patches = patches
+                report.patch = patches[0]
             except ScopeViolationError as exc:
-                report.patch = candidate
                 report.verification = VerificationResult(
                     syntax_ok=True,
                     scope_ok=False,
@@ -222,7 +257,6 @@ class Orchestrator:
                 return report
             except PatchValidationError as exc:
                 error_feedback = f"Patch validation failed: {exc}"
-                report.patch = candidate
                 report.verification = VerificationResult(
                     syntax_ok=False,
                     scope_ok=True,
@@ -238,7 +272,8 @@ class Orchestrator:
             ws_dir = create_disposable_workspace(
                 self.project_root, self._run_dir(report.run_id) / f"ws_attempt_{attempt}"
             )
-            apply_patch_in_workspace(ws_dir, candidate.target_file, candidate.patched_content)
+            for patch in patches:
+                apply_patch_in_workspace(ws_dir, patch.target_file, patch.patched_content)
 
             pytest_ok, pytest_out = run_pytest_in_workspace(
                 ws_dir, timeout_sec=self.policy.command_timeout_sec
@@ -283,20 +318,26 @@ class Orchestrator:
         return report
 
     def approve_and_export(self, report: RunReport) -> Path:
-        """Apply a PASS-verified patch to project_root after saving a backup."""
-        if report.decision != DecisionOutcome.PASS or report.patch is None:
+        """Apply a PASS-verified patch (or multi-file PatchSet) to project_root after saving a backup."""
+        patches = report.patches or ([report.patch] if report.patch is not None else [])
+        if report.decision != DecisionOutcome.PASS or not patches:
             raise ValueError("Only a PASS run with a validated patch can be exported.")
         backup_dir = self._run_dir(report.run_id) / "backup"
-        backup_path = export_with_backup(
-            self.project_root,
-            report.patch.target_file,
-            report.patch.patched_content,
-            backup_dir,
-        )
+        preserve_tree = len(patches) > 1
+        last_backup: Path | None = None
+        for patch in patches:
+            last_backup = export_with_backup(
+                self.project_root,
+                patch.target_file,
+                patch.patched_content,
+                backup_dir,
+                preserve_tree=preserve_tree,
+            )
         report.human_approved = True
-        self._log(report, f"Human APPROVED & exported patch. Backup at {backup_path}")
+        self._log(report, f"Human APPROVED & exported {len(patches)} patch(es). Backup at {backup_dir}")
         self._save_report(report)
-        return backup_path
+        assert last_backup is not None
+        return last_backup
 
     def reject_patch(self, report: RunReport) -> None:
         """Record human rejection without modifying project_root."""
@@ -305,16 +346,26 @@ class Orchestrator:
         self._save_report(report)
 
     def rollback(self, run_id: str) -> Path:
-        """Restore the original file from the run's backup directory."""
+        """Restore the original file(s) from the run's backup directory."""
         report_path = self._run_dir(run_id) / "report.json"
         report = RunReport.model_validate_json(report_path.read_text(encoding="utf-8"))
-        if report.patch is None:
+        patches = report.patches or ([report.patch] if report.patch is not None else [])
+        if not patches:
             raise ValueError(f"Run {run_id} has no patch to roll back.")
-        norm = normalize_rel_path(report.patch.target_file)
-        backup_path = self._run_dir(run_id) / "backup" / Path(norm).name
-        if not backup_path.exists():
-            raise FileNotFoundError(f"Backup file not found: {backup_path}")
-        rollback_from_backup(self.project_root, norm, backup_path)
-        self._log(report, f"Rolled back {norm} from {backup_path}")
+        preserve_tree = len(patches) > 1
+        last_restored: Path | None = None
+        for patch in patches:
+            norm = normalize_rel_path(patch.target_file)
+            backup_path = (
+                self._run_dir(run_id) / "backup" / norm
+                if preserve_tree
+                else self._run_dir(run_id) / "backup" / Path(norm).name
+            )
+            if not backup_path.exists():
+                raise FileNotFoundError(f"Backup file not found: {backup_path}")
+            rollback_from_backup(self.project_root, norm, backup_path)
+            self._log(report, f"Rolled back {norm} from {backup_path}")
+            last_restored = self.project_root / norm
         self._save_report(report)
-        return self.project_root / norm
+        assert last_restored is not None
+        return last_restored
