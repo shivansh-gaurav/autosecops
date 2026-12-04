@@ -203,11 +203,14 @@ def _bounded_stdout(command: list[str]) -> bytes:
     return bytes(output)
 
 
-def _run_worker(docker: str, image: str, source: str, inputs: Path) -> dict:
+def _run_worker(
+    docker: str, image: str, source: str, inputs: Path, *,
+    worker_code: str = _WORKER, worker_args: tuple[str, ...] | None = None,
+) -> dict:
     name = f"autosecops-blue-behavior-{uuid4().hex}"
     worker = inputs / "worker.py"
     source_file = inputs / "lookup.txt"
-    worker.write_text(_WORKER, encoding="utf-8")
+    worker.write_text(worker_code, encoding="utf-8")
     source_file.write_text(source, encoding="utf-8")
     command = [
         docker, "run", "--rm", "--name", name, "--pull=never",
@@ -219,9 +222,12 @@ def _run_worker(docker: str, image: str, source: str, inputs: Path) -> dict:
         "--mount", f"type=bind,source={source_file},target=/input/source.txt,readonly",
         "--entrypoint", "python",
     ]
+    if worker_args is not None:
+        command.extend(["--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777"])
     for name_part in ("HTTP_PROXY", "HTTPS_PROXY", "FTP_PROXY", "NO_PROXY", "ALL_PROXY"):
         command.extend(["--env", f"{name_part}=", "--env", f"{name_part.lower()}="])
-    command.extend([image, "-I", "-B", "/worker.py", json.dumps(_NAMES)])
+    args = (json.dumps(_NAMES),) if worker_args is None else worker_args
+    command.extend([image, "-I", "-B", "/worker.py", *args])
     try:
         return json.loads(_bounded_stdout(command), object_pairs_hook=_unique_worker_fields)
     finally:
