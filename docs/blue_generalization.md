@@ -98,3 +98,15 @@ as untrusted text. Keep them outside Git and do not execute artifacts during
 inspection. Retention adds diagnostics while preserving scoring, call limits,
 timeouts, and the original case expectations. It does not establish repair
 quality or security effectiveness.
+
+The retained development run isolated the parcel-count failure to the boolean
+probe. The candidate corrected both numeric bounds and retained Python's
+`isinstance(count, int)` check, so it returned `True` where the probe expected
+`None`. The model-visible integer requirement did not explicitly exclude
+booleans. The fixture and prompt retain their existing behavior.
+
+That run's seed-catalog outcome, `PROVIDER_OR_WORKER_ERROR`, does not identify
+the failing boundary. Future reports use `PROVIDER_ERROR` for exceptions
+inside provider setup or invocation, `INVALID_RESPONSE` for Blue's normal
+parser rejection, and `WORKER_ERROR` for other worker failures. Invocation
+counts and deadlines are unchanged, and diagnostic messages remain excluded.

@@ -142,6 +142,9 @@ def _live_worker(
 
     evidence = {} if artifact_dir else None
 
+    class ProviderCallError(Exception):
+        """A failure raised by the provider interface."""
+
     class CountedClient:
         def generate_text(self, system_prompt: str, user_prompt: str) -> str:
             if artifact_dir:
@@ -150,15 +153,23 @@ def _live_worker(
                     {"system_prompt": system_prompt, "user_prompt": user_prompt}, key,
                 )
             Path(call_marker).touch(exist_ok=False)
-            return provider.generate_text(system_prompt, user_prompt)
+            try:
+                return provider.generate_text(system_prompt, user_prompt)
+            except Exception:
+                raise ProviderCallError from None
 
     case = _CASES_BY_NAME[case_name]
     try:
         with open(os.devnull, "w") as discard, redirect_stdout(discard):
-            provider = GeminiClient(api_key=key, model=model)
+            try:
+                provider = GeminiClient(api_key=key, model=model)
+            except Exception:
+                raise ProviderCallError from None
             result = _propose(case, CountedClient(), _finding(case), evidence)
+    except ProviderCallError:
+        result = {"outcome": "PROVIDER_ERROR"}
     except Exception:
-        result = {"outcome": "PROVIDER_OR_WORKER_ERROR"}
+        result = {"outcome": "WORKER_ERROR"}
     if evidence is not None:
         result["evidence"] = evidence
     print(json.dumps(result))
@@ -183,7 +194,7 @@ def _live_proposal(
     except subprocess.TimeoutExpired:
         result = {"outcome": "PROVIDER_TIMEOUT"}
     except (OSError, subprocess.SubprocessError, ValueError):
-        result = {"outcome": "PROVIDER_OR_WORKER_ERROR"}
+        result = {"outcome": "WORKER_ERROR"}
     return {
         **result, "provider_calls": int(marker.exists()),
         "proposal_seconds": round(monotonic() - start, 3),

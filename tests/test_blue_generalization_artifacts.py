@@ -140,3 +140,43 @@ def test_blocked_run_still_has_metadata_and_report(tmp_path, monkeypatch):
     assert report["outcome"] == "BLOCKED_CONFIG"
     assert report["provider_calls"] == 0
     assert {path.name for path in run.iterdir()} == {"run.json", "report.json", "sha256.json"}
+
+
+@pytest.mark.parametrize(
+    ("failure", "outcome", "called"),
+    [
+        ("setup", "PROVIDER_ERROR", False),
+        ("provider", "PROVIDER_ERROR", True),
+        ("parser", "INVALID_RESPONSE", True),
+        ("worker", "WORKER_ERROR", False),
+    ],
+)
+def test_live_worker_reports_failure_at_its_boundary(
+    failure, outcome, called, tmp_path, monkeypatch, capsys,
+):
+    monkeypatch.setenv("GEMINI_API_KEY", "fictional-key")
+
+    def setup(self, **kwargs):
+        if failure == "setup":
+            raise RuntimeError("private setup diagnostics")
+
+    def respond(self, *args):
+        if failure == "provider":
+            raise RuntimeError("private provider diagnostics")
+        return "private malformed response"
+
+    def finding(_):
+        raise RuntimeError("private worker diagnostics")
+
+    monkeypatch.setattr(GeminiClient, "__init__", setup)
+    monkeypatch.setattr(GeminiClient, "generate_text", respond)
+    if failure == "worker":
+        monkeypatch.setattr(evaluation, "_finding", finding)
+
+    marker = tmp_path / "called"
+    evaluation._live_worker(CASES[0].name, "fixture", str(marker), str(tmp_path))
+
+    output = capsys.readouterr().out
+    assert json.loads(output)["outcome"] == outcome
+    assert marker.exists() is called
+    assert "private" not in output and "fictional-key" not in output
