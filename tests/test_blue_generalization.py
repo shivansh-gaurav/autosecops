@@ -201,3 +201,29 @@ def test_parcel_count_prompt_explicitly_rejects_boolean_probe():
     assert probe.args == (True,) and type(probe.args[0]) is bool
     assert probe.expected is None
     assert "Python booleans are invalid counts and must return None." in context["finding"]["summary"]
+
+
+def test_cli_case_selection_and_default_are_offline(monkeypatch, capsys):
+    import sys
+
+    monkeypatch.setattr(evaluation, "_live_proposal", lambda *_: pytest.fail("Provider invoked"))
+    monkeypatch.setattr(sys, "argv", ["blue_generalization", "--case", "seed-catalog"])
+    evaluation.main()
+    selected = json.loads(capsys.readouterr().out)
+    assert [case["case"] for case in selected["cases"]] == ["seed-catalog"]
+    assert selected["provider_calls"] == 0
+
+    monkeypatch.setattr(sys, "argv", ["blue_generalization"])
+    evaluation.main()
+    default = json.loads(capsys.readouterr().out)
+    assert [case["case"] for case in default["cases"]] == [case.name for case in CASES]
+
+
+def test_cli_rejects_unknown_case(monkeypatch, capsys):
+    import sys
+
+    monkeypatch.setattr(sys, "argv", ["blue_generalization", "--case", "unknown"])
+    with pytest.raises(SystemExit) as stopped:
+        evaluation.main()
+    assert stopped.value.code == 2
+    assert "invalid choice" in capsys.readouterr().err

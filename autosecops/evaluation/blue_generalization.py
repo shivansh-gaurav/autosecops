@@ -7,6 +7,7 @@ from difflib import unified_diff
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -27,6 +28,12 @@ from autosecops.tools.guardrails import (
 
 _PROVIDER_TIMEOUT = 45
 _MAX_CASES = 6
+_API_ERROR_CODES = frozenset({
+    "ABORTED", "ALREADY_EXISTS", "CANCELLED", "DATA_LOSS", "DEADLINE_EXCEEDED",
+    "FAILED_PRECONDITION", "INTERNAL", "INVALID_ARGUMENT", "NOT_FOUND", "OUT_OF_RANGE",
+    "PERMISSION_DENIED", "RESOURCE_EXHAUSTED", "UNAUTHENTICATED", "UNAVAILABLE",
+    "UNIMPLEMENTED", "UNKNOWN",
+})
 _CASES_BY_NAME = {case.name: case for case in CASES}
 _WORKER = """
 import importlib
@@ -130,6 +137,30 @@ def _propose(
     }
 
 
+def _provider_diagnostic(exc: Exception, stage: str, start: float, credential: str) -> dict:
+    name = type(exc).__name__
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", name) or (
+        credential and credential in name
+    ):
+        name = "Exception"
+    diagnostic = {
+        "exception_class": name,
+        "stage": stage,
+        "elapsed_seconds": round(monotonic() - start, 3),
+    }
+    response = getattr(exc, "response", None)
+    api_code = getattr(exc, "code", None)
+    for code in (getattr(exc, "status_code", None), getattr(response, "status_code", None), api_code):
+        if type(code) is int and 100 <= code <= 599:
+            diagnostic["status_code"] = code
+            return diagnostic
+    for code in (api_code, getattr(exc, "status", None)):
+        if type(code) is str and code in _API_ERROR_CODES and code != credential:
+            diagnostic["status_code"] = code
+            break
+    return diagnostic
+
+
 def _live_worker(
     case_name: str, model: str, call_marker: str, artifact_dir: str = "",
 ) -> None:
@@ -143,7 +174,10 @@ def _live_worker(
     evidence = {} if artifact_dir else None
 
     class ProviderCallError(Exception):
-        """A failure raised by the provider interface."""
+        """Carry only allowlisted diagnostic fields out of the provider boundary."""
+
+        def __init__(self, diagnostic: dict):
+            self.diagnostic = diagnostic
 
     class CountedClient:
         def generate_text(self, system_prompt: str, user_prompt: str) -> str:
@@ -153,21 +187,23 @@ def _live_worker(
                     {"system_prompt": system_prompt, "user_prompt": user_prompt}, key,
                 )
             Path(call_marker).touch(exist_ok=False)
+            start = monotonic()
             try:
                 return provider.generate_text(system_prompt, user_prompt)
-            except Exception:
-                raise ProviderCallError from None
+            except Exception as exc:
+                raise ProviderCallError(_provider_diagnostic(exc, "invocation", start, key)) from None
 
     case = _CASES_BY_NAME[case_name]
     try:
         with open(os.devnull, "w") as discard, redirect_stdout(discard):
+            start = monotonic()
             try:
                 provider = GeminiClient(api_key=key, model=model)
-            except Exception:
-                raise ProviderCallError from None
+            except Exception as exc:
+                raise ProviderCallError(_provider_diagnostic(exc, "setup", start, key)) from None
             result = _propose(case, CountedClient(), _finding(case), evidence)
-    except ProviderCallError:
-        result = {"outcome": "PROVIDER_ERROR"}
+    except ProviderCallError as exc:
+        result = {"outcome": "PROVIDER_ERROR", "provider_error": exc.diagnostic}
     except Exception:
         result = {"outcome": "WORKER_ERROR"}
     if evidence is not None:
@@ -191,8 +227,11 @@ def _live_proposal(
         result = json.loads(child.stdout)
         if not isinstance(result, dict) or not isinstance(result.get("outcome"), str):
             raise ValueError("Invalid provider worker result.")
-    except subprocess.TimeoutExpired:
-        result = {"outcome": "PROVIDER_TIMEOUT"}
+    except subprocess.TimeoutExpired as exc:
+        result = {
+            "outcome": "PROVIDER_TIMEOUT",
+            "provider_error": _provider_diagnostic(exc, "worker_deadline", start, ""),
+        }
     except (OSError, subprocess.SubprocessError, ValueError):
         result = {"outcome": "WORKER_ERROR"}
     return {
@@ -252,22 +291,27 @@ def _behavior(case: RepairCase, sources: dict[str, str], docker: str, image: str
 
 def evaluate(
     *, live: bool = False, model: str = "", baseline_only: bool = False,
-    output_dir: Path | None = None,
+    output_dir: Path | None = None, case_name: str | None = None,
 ) -> dict:
+    cases = tuple(case for case in CASES if case_name is None or case.name == case_name)[:_MAX_CASES]
+    if case_name is not None and not cases:
+        raise ValueError("Unknown evaluation case.")
     artifacts = None
     if output_dir is not None:
         mode = "live" if live else "baseline-only" if baseline_only else "not-run"
-        artifacts = RunArtifacts(output_dir, model, [case.name for case in CASES[:_MAX_CASES]], mode=mode)
-    report = _evaluate(live, model, baseline_only, artifacts)
+        artifacts = RunArtifacts(output_dir, model, [case.name for case in cases], mode=mode)
+    report = _evaluate(live, model, baseline_only, artifacts, cases)
     if artifacts is not None:
         report["artifact_directory"] = str(artifacts.directory)
         artifacts.finish(report)
     return report
 
 
-def _evaluate(live: bool, model: str, baseline_only: bool, artifacts: RunArtifacts | None) -> dict:
+def _evaluate(
+    live: bool, model: str, baseline_only: bool, artifacts: RunArtifacts | None,
+    cases: tuple[RepairCase, ...],
+) -> dict:
     report = {"security_checks": "NOT_EVALUATED", "provider_calls": 0, "cases": []}
-    cases = CASES[:_MAX_CASES]
 
     def stop(reason: str, status: str) -> dict:
         return {
@@ -374,12 +418,13 @@ def main() -> int:
     mode.add_argument("--live", action="store_true")
     mode.add_argument("--baseline-only", action="store_true")
     parser.add_argument("--model", default="")
+    parser.add_argument("--case", choices=tuple(_CASES_BY_NAME), help="Evaluate only this case")
     parser.add_argument("--output-dir", type=Path, help="Existing directory outside all checkouts")
     args = parser.parse_args()
     try:
         report = evaluate(
             live=args.live, model=args.model, baseline_only=args.baseline_only,
-            output_dir=args.output_dir,
+            output_dir=args.output_dir, case_name=args.case,
         )
     except (OSError, subprocess.SubprocessError, ValueError):
         if args.output_dir is None:
