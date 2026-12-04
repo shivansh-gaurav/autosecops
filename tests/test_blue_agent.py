@@ -485,3 +485,29 @@ def test_keeps_candidate_in_memory(finding, monkeypatch, tmp_path):
 
     assert candidate.patched_content == patched_content
     assert original.read_text(encoding="utf-8") == SOURCE
+
+
+@pytest.mark.parametrize(
+    ("method", "overrides", "message"),
+    [
+        ("propose_patch", {"finding": None}, "Finding record"),
+        ("propose_patch", {"source_code": 42}, "Source code"),
+        ("propose_patch", {"target_file": None}, "safe relative paths"),
+        ("propose_patch", {"error_feedback": []}, "feedback must be text"),
+        ("propose_patches", {"sources": [(TARGET, SOURCE)]}, "Sources mapping"),
+        ("propose_patches", {"sources": {None: SOURCE}}, "safe relative paths"),
+        ("propose_patches", {"sources": {TARGET: 42}}, "Source code"),
+        ("propose_patches", {"error_feedback": None}, "feedback must be text"),
+    ],
+)
+def test_rejects_malformed_caller_input_before_model_call(finding, method, overrides, message):
+    llm = RecordingLLM()
+    blue = BlueAgent(llm)
+    inputs = {"finding": finding, "source_code": SOURCE, "target_file": TARGET}
+    if method == "propose_patches":
+        inputs = {"finding": finding, "sources": {TARGET: SOURCE}}
+
+    with pytest.raises(ValueError, match=message):
+        getattr(blue, method)(**(inputs | overrides))
+
+    assert llm.calls == []
