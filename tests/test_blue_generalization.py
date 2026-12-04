@@ -187,3 +187,17 @@ def test_candidate_failure_remains_visible_and_sources_stay_out_of_report(monkey
     assert report["provider_calls"] == result["provider_calls"] == 1
     assert "fictional proposal" not in json.dumps(report)
     assert report["security_checks"] == "NOT_EVALUATED"
+
+
+def test_parcel_count_prompt_explicitly_rejects_boolean_probe():
+    case = next(case for case in CASES if case.name == "parcel-count")
+    probe = case.probes["boolean"]
+    client = SyntheticBlueClient(case)
+
+    result = evaluation._propose(case, client, evaluation._finding(case))
+
+    assert result["outcome"] == "CANDIDATE_VALIDATED"
+    [context] = client.calls
+    assert probe.args == (True,) and type(probe.args[0]) is bool
+    assert probe.expected is None
+    assert "Python booleans are invalid counts and must return None." in context["finding"]["summary"]
